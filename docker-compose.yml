@@ -1,0 +1,30 @@
+# ==========================================================================
+# Simple Core (SC v1) — Standard Docker Compose (Build from Dockerfile)
+# Use this anywhere with `docker compose up -d --build` (or in Dockge / Portainer)
+# ==========================================================================
+
+services:
+  simple-core:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: simple-series/simple-core:1.0.0
+    container_name: simple-core
+    restart: unless-stopped
+    ports:
+      - "3080:3080"
+    environment:
+      - TZ=UTC
+      - PORT=3080
+      - HOST=0.0.0.0
+      - DATA_DIR=/data
+      - SERVER_NAME=Simple Core
+      - SYNC_KEY=simple-core-key
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3080/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
