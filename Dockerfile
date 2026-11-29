@@ -6,7 +6,7 @@ FROM node:20-alpine
 
 LABEL org.opencontainers.image.title="Simple Core"
 LABEL org.opencontainers.image.description="Self-Hosted Multi-Device Sync Hub for the Simple Series (Simple Shopping List, Simple Budget Tracker)"
-LABEL org.opencontainers.image.version="1.0.0"
+LABEL org.opencontainers.image.version="1.1.0"
 
 WORKDIR /app
 

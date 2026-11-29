@@ -15,6 +15,7 @@
 'use strict';
 
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -30,6 +31,16 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 
 const DEFAULT_SYNC_KEY = process.env.SYNC_KEY || 'simple-core-key';
 const SERVER_NAME = process.env.SERVER_NAME || 'Simple Core (TrueNAS)';
+const TRUST_PROXY = process.env.TRUST_PROXY === 'true';
+const TLS_CERT_FILE = process.env.TLS_CERT_FILE || '';
+const TLS_KEY_FILE = process.env.TLS_KEY_FILE || '';
+
+// Security & Rate-Limiting Constants
+const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2MB max payload
+const MAX_AUTH_FAILURES = parseInt(process.env.MAX_AUTH_FAILURES || '5', 10);
+const AUTH_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+const AUTH_LOCKOUT_MS = parseInt(process.env.AUTH_LOCKOUT_MINUTES || '15', 10) * 60 * 1000; // 15 minutes
+const authFailureMap = new Map(); // ip -> { count, firstFailedAt, lockedUntil }
 const TOMBSTONE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const MAX_SYNC_LOGS = 100;
 const MAX_BACKUPS = 10;
@@ -432,29 +443,49 @@ function performSmartMerge(appId, clientPayload, clientMeta = {}) {
   };
 }
 
-// --- HTTP Helpers ---
-function setCorsHeaders(res) {
+// --- HTTP & Security Helpers ---
+const IS_TLS_ENABLED = Boolean(TLS_CERT_FILE && TLS_KEY_FILE && fs.existsSync(TLS_CERT_FILE) && fs.existsSync(TLS_KEY_FILE));
+
+function setSecurityAndCorsHeaders(res, isApi = false) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Sync-Key, X-Simple-Key, X-Device-Id, X-Device-Name');
   res.setHeader('Access-Control-Max-Age', '86400');
+
+  // Hardening headers
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (IS_TLS_ENABLED) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  if (isApi) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  }
 }
 
-function sendJson(res, statusCode, data) {
-  setCorsHeaders(res);
-  res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8' });
+function sendJson(res, statusCode, data, extraHeaders = {}) {
+  setSecurityAndCorsHeaders(res, true);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    ...extraHeaders
+  });
   res.end(JSON.stringify(data));
 }
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     let body = '';
+    let byteLen = 0;
     req.on('data', chunk => {
-      body += chunk.toString('utf8');
-      if (body.length > 15 * 1024 * 1024) {
-        reject(new Error('Payload too large (max 15MB)'));
+      byteLen += chunk.length;
+      if (byteLen > MAX_BODY_BYTES) {
+        reject(new Error('Payload too large (max 2MB)'));
         req.destroy();
+        return;
       }
+      body += chunk.toString('utf8');
     });
     req.on('end', () => {
       if (!body.trim()) {
@@ -469,6 +500,76 @@ function readJsonBody(req) {
     });
     req.on('error', reject);
   });
+}
+
+function getClientIp(req) {
+  let rawIp = '';
+  if (TRUST_PROXY && req.headers['x-forwarded-for']) {
+    rawIp = String(req.headers['x-forwarded-for']).split(',')[0].trim();
+  } else {
+    rawIp = req.socket.remoteAddress || 'unknown';
+  }
+  return rawIp.replace(/^::ffff:/, '');
+}
+
+function pruneAuthFailures() {
+  const now = Date.now();
+  for (const [ip, rec] of authFailureMap.entries()) {
+    if (rec.lockedUntil && rec.lockedUntil <= now) {
+      authFailureMap.delete(ip);
+    } else if (!rec.lockedUntil && (now - rec.firstFailedAt) > AUTH_WINDOW_MS) {
+      authFailureMap.delete(ip);
+    }
+  }
+}
+
+function checkIpLockout(ip) {
+  pruneAuthFailures();
+  const rec = authFailureMap.get(ip);
+  if (!rec || !rec.lockedUntil) return 0;
+  const remainingMs = rec.lockedUntil - Date.now();
+  if (remainingMs <= 0) {
+    authFailureMap.delete(ip);
+    return 0;
+  }
+  return Math.ceil(remainingMs / 1000);
+}
+
+function recordAuthFailure(ip) {
+  const now = Date.now();
+  let rec = authFailureMap.get(ip);
+  if (!rec || (now - rec.firstFailedAt) > AUTH_WINDOW_MS) {
+    rec = { count: 1, firstFailedAt: now, lockedUntil: 0 };
+  } else {
+    rec.count += 1;
+  }
+
+  if (rec.count >= MAX_AUTH_FAILURES) {
+    rec.lockedUntil = now + AUTH_LOCKOUT_MS;
+    db.meta.blockedAttackCount = (db.meta.blockedAttackCount || 0) + 1;
+    addSyncLog(
+      'security',
+      'Security Shield',
+      `Blocked IP ${ip} for ${Math.round(AUTH_LOCKOUT_MS / 60000)}m after ${rec.count} failed Sync Key attempts`,
+      0
+    );
+    saveDatabase(false);
+  }
+  authFailureMap.set(ip, rec);
+}
+
+function clearAuthFailures(ip) {
+  if (authFailureMap.has(ip)) {
+    authFailureMap.delete(ip);
+  }
+}
+
+function timingSafeKeyMatch(provided, expected) {
+  if (!provided || !expected) return false;
+  // Hash both values with SHA-256 first so buffers are fixed 32-byte length (prevents key-length timing side-channel)
+  const digestA = crypto.createHash('sha256').update(String(provided), 'utf8').digest();
+  const digestB = crypto.createHash('sha256').update(String(expected), 'utf8').digest();
+  return crypto.timingSafeEqual(digestA, digestB);
 }
 
 function extractSyncKey(req, parsedUrl, bodyObj = null) {
@@ -498,11 +599,11 @@ function isAuthorized(req, parsedUrl, bodyObj = null) {
   const configuredKey = (db && db.meta && db.meta.syncKey) ? String(db.meta.syncKey).trim() : '';
   if (!configuredKey) return true; // If user explicitly cleared key for open LAN mode
   const providedKey = extractSyncKey(req, parsedUrl, bodyObj);
-  return providedKey === configuredKey;
+  return timingSafeKeyMatch(providedKey, configuredKey);
 }
 
 function getClientMeta(req, bodyObj = {}) {
-  const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  const ip = getClientIp(req);
   const userAgent = req.headers['user-agent'] || '';
   const deviceId = req.headers['x-device-id'] || bodyObj.deviceId || '';
   const deviceName = req.headers['x-device-name'] || bodyObj.deviceName || bodyObj.updatedBy || '';
@@ -536,6 +637,7 @@ function serveStaticFile(req, res, pathname) {
       // SPA fallback to index.html for non-API routes
       const indexFile = path.join(PUBLIC_DIR, 'index.html');
       if (fs.existsSync(indexFile)) {
+        setSecurityAndCorsHeaders(res, false);
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         fs.createReadStream(indexFile).pipe(res);
       } else {
@@ -546,7 +648,7 @@ function serveStaticFile(req, res, pathname) {
 
     const ext = path.extname(fullPath).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-    setCorsHeaders(res);
+    setSecurityAndCorsHeaders(res, false);
     res.writeHead(200, { 'Content-Type': contentType });
     fs.createReadStream(fullPath).pipe(res);
   });
@@ -554,7 +656,7 @@ function serveStaticFile(req, res, pathname) {
 
 // --- Request Router ---
 async function handleRequest(req, res) {
-  setCorsHeaders(res);
+  setSecurityAndCorsHeaders(res, false);
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
@@ -564,6 +666,7 @@ async function handleRequest(req, res) {
 
   const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = parsedUrl.pathname;
+  const clientIp = getClientIp(req);
 
   // 1. Public Health & Discovery Endpoint (No auth required so devices can test connection)
   if (pathname === '/api/v1/health' && req.method === 'GET') {
@@ -571,13 +674,32 @@ async function handleRequest(req, res) {
       ok: true,
       service: 'Simple Core',
       series: 'Simple Series',
-      version: '1.0.0',
+      version: '1.1.0',
       serverName: db.meta.serverName,
       authRequired: Boolean(db.meta.syncKey),
+      tlsEnabled: IS_TLS_ENABLED,
       uptimeSeconds: Math.floor((Date.now() - SERVER_START_TIME) / 1000),
       timestamp: Date.now()
     });
     return;
+  }
+
+  // Enforce Brute-Force IP Lockout BEFORE reading request body on protected API routes
+  if (pathname.startsWith('/api/')) {
+    const retryAfterSec = checkIpLockout(clientIp);
+    if (retryAfterSec > 0) {
+      sendJson(
+        res,
+        429,
+        {
+          ok: false,
+          error: `Too many failed Sync Key attempts. This IP is locked out for ${Math.ceil(retryAfterSec / 60)} minute(s).`,
+          retryAfterSeconds: retryAfterSec
+        },
+        { 'Retry-After': String(retryAfterSec) }
+      );
+      return;
+    }
   }
 
   // Parse body early for POST/PUT/PATCH/DELETE on API routes
@@ -591,9 +713,24 @@ async function handleRequest(req, res) {
     }
   }
 
-  // All other /api/* endpoints require valid Sync Key
+  // All other /api/* endpoints require valid Sync Key (constant-time check + failure tracking)
   if (pathname.startsWith('/api/')) {
     if (!isAuthorized(req, parsedUrl, body)) {
+      recordAuthFailure(clientIp);
+      const lockedSec = checkIpLockout(clientIp);
+      if (lockedSec > 0) {
+        sendJson(
+          res,
+          429,
+          {
+            ok: false,
+            error: `Too many failed Sync Key attempts. IP locked out for ${Math.ceil(lockedSec / 60)} minute(s).`,
+            retryAfterSeconds: lockedSec
+          },
+          { 'Retry-After': String(lockedSec) }
+        );
+        return;
+      }
       sendJson(res, 401, {
         ok: false,
         error: 'Unauthorized. Invalid or missing Sync Key (pass via X-Sync-Key header, Authorization: Bearer <key>, or ?key=).',
@@ -601,6 +738,7 @@ async function handleRequest(req, res) {
       });
       return;
     }
+    clearAuthFailures(clientIp);
   }
 
   try {
@@ -636,14 +774,28 @@ async function handleRequest(req, res) {
         }
       } catch (e) {}
 
+      pruneAuthFailures();
+      let activeLockedIps = 0;
+      for (const rec of authFailureMap.values()) {
+        if (rec.lockedUntil && rec.lockedUntil > Date.now()) activeLockedIps++;
+      }
+
       sendJson(res, 200, {
         ok: true,
         serverName: db.meta.serverName,
-        version: '1.0.0',
+        version: '1.1.0',
         uptimeSeconds: Math.floor((Date.now() - SERVER_START_TIME) / 1000),
         totalSyncCount: db.meta.totalSyncCount || 0,
         dataDir: DATA_DIR,
         dbFileSizeBytes: dbFileSize,
+        security: {
+          usingDefaultKey: db.meta.syncKey === 'simple-core-key',
+          tlsEnabled: IS_TLS_ENABLED,
+          rateLimitMaxAttempts: MAX_AUTH_FAILURES,
+          lockoutMinutes: Math.round(AUTH_LOCKOUT_MS / 60000),
+          activeLockedIps,
+          totalBlockedAttacks: db.meta.blockedAttackCount || 0
+        },
         apps: appsSummary,
         devices: Object.values(db.devices).sort((a, b) => (b.lastSyncAt || 0) - (a.lastSyncAt || 0)),
         syncLogs: db.syncLogs.slice(0, 50)
@@ -953,14 +1105,28 @@ async function handleRequest(req, res) {
 // --- Bootstrap Server ---
 loadDatabase();
 
-const server = http.createServer(handleRequest);
+const server = IS_TLS_ENABLED
+  ? https.createServer({
+      cert: fs.readFileSync(TLS_CERT_FILE),
+      key: fs.readFileSync(TLS_KEY_FILE)
+    }, handleRequest)
+  : http.createServer(handleRequest);
 
+// Mitigate Slowloris / hanging socket attacks
+server.headersTimeout = 15000;
+server.requestTimeout = 30000;
+server.keepAliveTimeout = 5000;
+
+const proto = IS_TLS_ENABLED ? 'https' : 'http';
 server.listen(PORT, HOST, () => {
   console.log('==================================================================');
-  console.log(` 🟢 Simple Core (SC v1) — Self-Hosted Sync Hub is running!`);
-  console.log(` 🌐 Web Dashboard : http://localhost:${PORT}`);
-  console.log(` 🔗 Sync Endpoint : http://localhost:${PORT}/api/v1/sync/shopping-list`);
-  console.log(` 🔑 Sync Key      : ${db.meta.syncKey}`);
+  console.log(` 🟢 Simple Core (v1.1.0) — Hardened Self-Hosted Sync Hub is running!`);
+  console.log(` 🌐 Web Dashboard : ${proto}://localhost:${PORT}`);
+  console.log(` 🔗 Sync Endpoint : ${proto}://localhost:${PORT}/api/v1/sync/shopping-list`);
+  console.log(` 🛡️ Security      : Brute-force lockout (${MAX_AUTH_FAILURES} tries -> ${Math.round(AUTH_LOCKOUT_MS / 60000)}m block) + SHA-256 timing-safe auth`);
+  if (db.meta.syncKey === 'simple-core-key') {
+    console.log(` ⚠️ WARNING       : Using default SYNC_KEY ("simple-core-key"). Please change it in Settings!`);
+  }
   console.log(` 💾 Data Folder   : ${DATA_DIR}`);
   console.log('==================================================================');
 });

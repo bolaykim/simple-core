@@ -10,13 +10,16 @@ Features:
 """
 
 import hashlib
+import hmac
 import json
 import mimetypes
 import os
 import random
 import re
 import shutil
+import ssl
 import string
+import threading
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,11 +30,22 @@ PORT = int(os.environ.get("PORT", "3080"))
 HOST = os.environ.get("HOST", "0.0.0.0")
 DATA_DIR = os.environ.get("DATA_DIR", os.path.join(BASE_DIR, "data"))
 DB_FILE = os.path.join(DATA_DIR, "simple-core-db.json")
-BACKUP_DIR = os.path.join(DATA_DIR, "backups")
+BACKUP_DIR = os.path.join(BACKUP_DIR := os.path.join(DATA_DIR, "backups"))
 PUBLIC_DIR = os.path.join(BASE_DIR, "public")
 
 DEFAULT_SYNC_KEY = os.environ.get("SYNC_KEY", "simple-core-key")
 SERVER_NAME = os.environ.get("SERVER_NAME", "Simple Core (TrueNAS)")
+TRUST_PROXY = os.environ.get("TRUST_PROXY", "false").lower() == "true"
+TLS_CERT_FILE = os.environ.get("TLS_CERT_FILE", "")
+TLS_KEY_FILE = os.environ.get("TLS_KEY_FILE", "")
+IS_TLS_ENABLED = bool(TLS_CERT_FILE and TLS_KEY_FILE and os.path.isfile(TLS_CERT_FILE) and os.path.isfile(TLS_KEY_FILE))
+
+MAX_BODY_BYTES = 2 * 1024 * 1024  # 2MB max payload
+MAX_AUTH_FAILURES = int(os.environ.get("MAX_AUTH_FAILURES", "5"))
+AUTH_WINDOW_MS = 10 * 60 * 1000
+AUTH_LOCKOUT_MS = int(os.environ.get("AUTH_LOCKOUT_MINUTES", "15")) * 60 * 1000
+auth_failure_map = {}
+auth_lock = threading.Lock()
 TOMBSTONE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000  # 30 days
 MAX_SYNC_LOGS = 100
 MAX_BACKUPS = 10
@@ -390,12 +404,72 @@ def perform_smart_merge(app_id: str, client_payload: dict, client_meta: dict) ->
     }
 
 
+def prune_auth_failures_unlocked():
+    now = now_ms()
+    stale = [
+        ip
+        for ip, rec in auth_failure_map.items()
+        if (rec["lockedUntil"] and rec["lockedUntil"] <= now)
+        or (not rec["lockedUntil"] and (now - rec["firstFailedAt"]) > AUTH_WINDOW_MS)
+    ]
+    for ip in stale:
+        del auth_failure_map[ip]
+
+
+def check_ip_lockout(ip: str) -> int:
+    with auth_lock:
+        prune_auth_failures_unlocked()
+        rec = auth_failure_map.get(ip)
+        if not rec or not rec["lockedUntil"]:
+            return 0
+        rem = rec["lockedUntil"] - now_ms()
+        if rem <= 0:
+            del auth_failure_map[ip]
+            return 0
+        return max(1, (rem + 999) // 1000)
+
+
+def record_auth_failure(ip: str):
+    now = now_ms()
+    with auth_lock:
+        rec = auth_failure_map.get(ip)
+        if not rec or (now - rec["firstFailedAt"]) > AUTH_WINDOW_MS:
+            rec = {"count": 1, "firstFailedAt": now, "lockedUntil": 0}
+        else:
+            rec["count"] += 1
+
+        if rec["count"] >= MAX_AUTH_FAILURES:
+            rec["lockedUntil"] = now + AUTH_LOCKOUT_MS
+            db["meta"]["blockedAttackCount"] = int(db["meta"].get("blockedAttackCount") or 0) + 1
+            add_sync_log(
+                "security",
+                "Security Shield",
+                f"Blocked IP {ip} for {AUTH_LOCKOUT_MS // 60000}m after {rec['count']} failed Sync Key attempts",
+                0,
+            )
+            save_database(False)
+        auth_failure_map[ip] = rec
+
+
+def clear_auth_failures(ip: str):
+    with auth_lock:
+        auth_failure_map.pop(ip, None)
+
+
+def timing_safe_key_match(provided: str, expected: str) -> bool:
+    if not provided or not expected:
+        return False
+    digest_a = hashlib.sha256(provided.encode("utf-8")).digest()
+    digest_b = hashlib.sha256(expected.encode("utf-8")).digest()
+    return hmac.compare_digest(digest_a, digest_b)
+
+
 class SimpleCoreHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         # Clean concise request logs
         pass
 
-    def _send_cors(self):
+    def _send_security_and_cors(self, is_api: bool = False):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
         self.send_header(
@@ -403,11 +477,22 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
             "Content-Type, Authorization, X-Sync-Key, X-Simple-Key, X-Device-Id, X-Device-Name",
         )
         self.send_header("Access-Control-Max-Age", "86400")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        if IS_TLS_ENABLED:
+            self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        if is_api:
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
 
-    def _send_json(self, status: int, data: dict):
+    def _send_json(self, status: int, data: dict, extra_headers: dict = None):
         raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
-        self._send_cors()
+        self._send_security_and_cors(True)
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, str(v))
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
@@ -417,10 +502,19 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return {}
+        if length > MAX_BODY_BYTES:
+            raise ValueError("Payload too large (max 2MB)")
         raw = self.rfile.read(length).decode("utf-8")
         if not raw.strip():
             return {}
         return json.loads(raw)
+
+    def _get_client_ip(self) -> str:
+        if TRUST_PROXY and self.headers.get("X-Forwarded-For"):
+            raw_ip = self.headers.get("X-Forwarded-For").split(",")[0].strip()
+        else:
+            raw_ip = self.client_address[0] or "local"
+        return raw_ip[7:] if raw_ip.startswith("::ffff:") else raw_ip
 
     def _extract_sync_key(self, query_params: dict, body: dict) -> str:
         header_key = self.headers.get("X-Sync-Key") or self.headers.get("X-Simple-Key")
@@ -441,10 +535,10 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
         configured = str(db.get("meta", {}).get("syncKey") or "").strip()
         if not configured:
             return True
-        return self._extract_sync_key(query_params, body) == configured
+        return timing_safe_key_match(self._extract_sync_key(query_params, body), configured)
 
     def _client_meta(self, body: dict) -> dict:
-        ip = (self.headers.get("X-Forwarded-For") or self.client_address[0] or "local").split(",")[0].strip()
+        ip = self._get_client_ip()
         ua = self.headers.get("User-Agent") or ""
         dev_id = self.headers.get("X-Device-Id") or (body.get("deviceId") if isinstance(body, dict) else "") or ""
         dev_name = (
@@ -456,7 +550,7 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self):
         self.send_response(204)
-        self._send_cors()
+        self._send_security_and_cors(False)
         self.end_headers()
 
     def do_GET(self):
@@ -487,14 +581,30 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "service": "Simple Core",
                     "series": "Simple Series",
-                    "version": "1.0.0",
+                    "version": "1.1.0",
                     "serverName": db["meta"]["serverName"],
                     "authRequired": bool(db["meta"].get("syncKey")),
+                    "tlsEnabled": IS_TLS_ENABLED,
                     "uptimeSeconds": max(0, (now_ms() - SERVER_START_TIME) // 1000),
                     "timestamp": now_ms(),
                 },
             )
             return
+
+        client_ip = self._get_client_ip()
+        if pathname.startswith("/api/"):
+            retry_sec = check_ip_lockout(client_ip)
+            if retry_sec > 0:
+                self._send_json(
+                    429,
+                    {
+                        "ok": False,
+                        "error": f"Too many failed Sync Key attempts. This IP is locked out for {(retry_sec + 59) // 60} minute(s).",
+                        "retryAfterSeconds": retry_sec,
+                    },
+                    {"Retry-After": str(retry_sec)},
+                )
+                return
 
         body = {}
         if pathname.startswith("/api/") and method in ("POST", "PUT", "PATCH", "DELETE"):
@@ -506,6 +616,19 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
 
         if pathname.startswith("/api/"):
             if not self._is_authorized(query_params, body):
+                record_auth_failure(client_ip)
+                locked_sec = check_ip_lockout(client_ip)
+                if locked_sec > 0:
+                    self._send_json(
+                        429,
+                        {
+                            "ok": False,
+                            "error": f"Too many failed Sync Key attempts. IP locked out for {(locked_sec + 59) // 60} minute(s).",
+                            "retryAfterSeconds": locked_sec,
+                        },
+                        {"Retry-After": str(locked_sec)},
+                    )
+                    return
                 self._send_json(
                     401,
                     {
@@ -515,6 +638,7 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
                     },
                 )
                 return
+            clear_auth_failures(client_ip)
 
         # 1. Server Info
         if pathname == "/api/v1/info" and method == "GET":
@@ -551,16 +675,28 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
             devices_sorted = sorted(
                 db.get("devices", {}).values(), key=lambda d: int(d.get("lastSyncAt") or 0), reverse=True
             )
+            with auth_lock:
+                prune_auth_failures_unlocked()
+                active_locked = sum(1 for r in auth_failure_map.values() if r["lockedUntil"] > now_ms())
+
             self._send_json(
                 200,
                 {
                     "ok": True,
                     "serverName": db["meta"]["serverName"],
-                    "version": "1.0.0",
+                    "version": "1.1.0",
                     "uptimeSeconds": max(0, (now_ms() - SERVER_START_TIME) // 1000),
                     "totalSyncCount": db["meta"].get("totalSyncCount", 0),
                     "dataDir": DATA_DIR,
                     "dbFileSizeBytes": db_size,
+                    "security": {
+                        "usingDefaultKey": db["meta"].get("syncKey") == "simple-core-key",
+                        "tlsEnabled": IS_TLS_ENABLED,
+                        "rateLimitMaxAttempts": MAX_AUTH_FAILURES,
+                        "lockoutMinutes": AUTH_LOCKOUT_MS // 60000,
+                        "activeLockedIps": active_locked,
+                        "totalBlockedAttacks": int(db["meta"].get("blockedAttackCount") or 0),
+                    },
                     "apps": apps_summary,
                     "devices": devices_sorted,
                     "syncLogs": (db.get("syncLogs") or [])[:50],
@@ -816,7 +952,7 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
         with open(full_path, "rb") as f:
             content = f.read()
         self.send_response(200)
-        self._send_cors()
+        self._send_security_and_cors(False)
         self.send_header("Content-Type", ctype or "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
@@ -826,11 +962,18 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     load_database()
     server = ThreadingHTTPServer((HOST, PORT), SimpleCoreHandler)
+    if IS_TLS_ENABLED:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile=TLS_CERT_FILE, keyfile=TLS_KEY_FILE)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    proto = "https" if IS_TLS_ENABLED else "http"
     print("==================================================================")
-    print(" 🟢 Simple Core (SC v1) — Self-Hosted Sync Hub is running!")
-    print(f" 🌐 Web Dashboard : http://localhost:{PORT}")
-    print(f" 🔗 Sync Endpoint : http://localhost:{PORT}/api/v1/sync/shopping-list")
-    print(f" 🔑 Sync Key      : {db['meta']['syncKey']}")
+    print(" 🟢 Simple Core (v1.1.0) — Hardened Self-Hosted Sync Hub is running!")
+    print(f" 🌐 Web Dashboard : {proto}://localhost:{PORT}")
+    print(f" 🔗 Sync Endpoint : {proto}://localhost:{PORT}/api/v1/sync/shopping-list")
+    print(f" 🛡️ Security      : Brute-force lockout ({MAX_AUTH_FAILURES} tries -> {AUTH_LOCKOUT_MS // 60000}m block) + SHA-256 timing-safe auth")
+    if db["meta"].get("syncKey") == "simple-core-key":
+        print(' ⚠️ WARNING       : Using default SYNC_KEY ("simple-core-key"). Please change it in Settings!')
     print(f" 💾 Data Folder   : {DATA_DIR}")
     print("==================================================================")
     try:

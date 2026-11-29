@@ -18,7 +18,12 @@ Simple Core lets you host your own data on your home server or NAS and synchroni
   - **Import / Export Compatibility**: Directly import your existing `shopping-list-YYYY-MM-DD.json` backup from the Simple Shopping List app, or export full server snapshots.
   - **Connected Devices & Sync Audit Log**: See every device syncing with your TrueNAS server and inspect recent sync merges.
 - **Zero External Dependencies**:
-  - Written in 100% native Node.js (`http`, `fs`, `crypto`) — zero `node_modules` bloat, instant `<200ms` startup, and atomic JSON storage with automatic rolling backups in `/data/backups/`.
+  - Written in 100% native Node.js (`http`, `https`, `fs`, `crypto`) — zero `node_modules` bloat, instant `<200ms` startup, and atomic JSON storage with automatic rolling backups in `/data/backups/`.
+- **Built-In Security Shield (`v1.1.0`)**:
+  - **Brute-Force IP Lockout**: Automatically locks out any IP for 15 minutes (`HTTP 429`) after 5 failed Sync Key attempts, and logs blocked attempts in the Sync Activity Log.
+  - **Constant-Time Key Verification**: Uses SHA-256 digests + `crypto.timingSafeEqual` / `hmac.compare_digest` to prevent timing side-channel attacks.
+  - **Security Headers & DoS Guards**: Enforces `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` on API routes, 2MB payload caps, and Slowloris socket timeouts.
+  - **Native TLS / HTTPS Support**: Optional `TLS_CERT_FILE` and `TLS_KEY_FILE` environment variables to serve `https://` directly (or pair effortlessly with **Tailscale** / **Cloudflare Tunnel** / **Nginx Proxy Manager**).
 
 ---
 
