@@ -6,7 +6,8 @@
   <meta name="theme-color" content="#10b981" />
   <title>Simple Core — Self-Hosted Sync Hub</title>
   <link rel="stylesheet" href="styles.css" />
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2222%22 fill=%22%2310b981%22/><path d=%22M30 52 L45 67 L72 35%22 stroke=%22white%22 stroke-width=%2210%22 fill=%22none%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/></svg>" />
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+  <link rel="alternate icon" type="image/png" href="favicon.png" />
 </head>
 <body>
   <div class="app-shell">
@@ -25,6 +26,9 @@
             <h1 id="header-server-name">Simple Core</h1>
             <span class="badge-live" id="server-status-badge">
               <span class="pulse-dot"></span> Online
+            </span>
+            <span class="badge-shield" id="security-shield-badge" title="Brute-force IP lockout & timing-safe Sync Key verification active">
+              🛡️ Shield Active
             </span>
           </div>
           <p class="brand-subtitle">Self-Hosted Simple Series Sync Hub &bull; TrueNAS Ready</p>
@@ -80,6 +84,17 @@
 
     <!-- Main Dashboard Content -->
     <main id="dashboard-main" class="dashboard-main">
+      <!-- Default Sync Key Security Warning Banner -->
+      <section id="security-warning-banner" class="security-banner hidden" role="alert">
+        <div class="security-banner-text">
+          <strong>⚠️ Default Sync Key Detected (<code>simple-core-key</code>)</strong>
+          <p>Anyone who knows your public IP could connect using the default key. Generate a unique cryptographic Sync Key now to lock down your server.</p>
+        </div>
+        <button type="button" id="btn-oneclick-secure-key" class="btn btn-primary">
+          🔐 Generate &amp; Save Strong Key
+        </button>
+      </section>
+
       <!-- Top Metrics Row -->
       <section class="stats-grid">
         <div class="stat-card">

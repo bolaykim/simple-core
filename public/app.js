@@ -59,6 +59,11 @@
     };
     const res = await fetch(path, { ...options, headers });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 429) {
+      showAuthLock(true);
+      showToast(data.error || 'Too many failed attempts. Please wait before retrying.');
+      throw new Error(data.error || 'Rate limited (429)');
+    }
     if (res.status === 401) {
       showAuthLock(true);
       throw new Error('Unauthorized: Sync Key required');
@@ -146,6 +151,20 @@
 
     el('stat-db-size').textContent = formatBytes(serverInfo.dbFileSizeBytes);
     el('stat-uptime').textContent = `Uptime: ${formatUptime(serverInfo.uptimeSeconds || 0)}`;
+
+    // Security banner & shield telemetry
+    const sec = serverInfo.security || {};
+    const warnBanner = el('security-warning-banner');
+    if (warnBanner) {
+      warnBanner.classList.toggle('hidden', !sec.usingDefaultKey);
+    }
+    const shieldBadge = el('security-shield-badge');
+    if (shieldBadge) {
+      const blocked = sec.totalBlockedAttacks || 0;
+      shieldBadge.textContent = blocked > 0
+        ? `🛡️ Shield Active (${blocked} blocked)`
+        : '🛡️ Shield Active';
+    }
   }
 
   function renderShoppingList() {
@@ -346,6 +365,37 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
       refreshAll();
       showToast('Refreshed Simple Core status');
     });
+
+    const btnOneClickSecure = el('btn-oneclick-secure-key');
+    if (btnOneClickSecure) {
+      btnOneClickSecure.addEventListener('click', async () => {
+        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+        const randBytes = new Uint8Array(20);
+        window.crypto.getRandomValues(randBytes);
+        let newKey = 'sc-';
+        for (let i = 0; i < randBytes.length; i++) {
+          newKey += chars.charAt(randBytes[i] % chars.length);
+        }
+        try {
+          const res = await apiFetch('/api/v1/settings', {
+            method: 'POST',
+            body: JSON.stringify({
+              serverName: (serverInfo && serverInfo.serverName) || 'Simple Core (TrueNAS)',
+              newSyncKey: newKey
+            })
+          });
+          syncKey = res.syncKey;
+          localStorage.setItem(STORAGE_KEYS.SYNC_KEY, syncKey);
+          showSyncKeyPlain = true;
+          await refreshAll();
+          try { await navigator.clipboard.writeText(syncKey); } catch (e) {}
+          showToast('Strong Sync Key generated, saved & copied to clipboard!');
+          openPairModal();
+        } catch (err) {
+          showToast('Failed to update Sync Key: ' + err.message);
+        }
+      });
+    }
 
     // Auth unlock form
     el('auth-unlock-form').addEventListener('submit', async (e) => {
@@ -594,12 +644,14 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
       }
     });
 
-    // Server Settings Form
+    // Server Settings Form (CSPRNG random key generation)
     el('btn-generate-random-key').addEventListener('click', () => {
       const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+      const randBytes = new Uint8Array(20);
+      window.crypto.getRandomValues(randBytes);
       let out = 'sc-';
-      for (let i = 0; i < 16; i++) {
-        out += chars.charAt(Math.floor(Math.random() * chars.length));
+      for (let i = 0; i < randBytes.length; i++) {
+        out += chars.charAt(randBytes[i] % chars.length);
       }
       el('input-new-sync-key').value = out;
     });
