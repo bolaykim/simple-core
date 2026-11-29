@@ -353,6 +353,13 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
     if (serverInfo.dataDir) {
       el('settings-data-dir').textContent = `${serverInfo.dataDir}/simple-core-db.json`;
     }
+    const ver = serverInfo.version || '1.1.0';
+    if (el('settings-version-pill')) {
+      el('settings-version-pill').textContent = `v${ver}`;
+    }
+    if (el('settings-about-version')) {
+      el('settings-about-version').textContent = `Version ${ver}`;
+    }
   }
 
   // --- QR Code Pairing Modal ---
