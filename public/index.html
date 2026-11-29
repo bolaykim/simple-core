@@ -152,52 +152,126 @@
         </button>
       </nav>
 
-      <!-- TAB 1: Live Shopping List Manager -->
+      <!-- TAB 1: Live Shopping List Manager (Matches Simple Shopping List App UI) -->
       <section id="tab-shopping" class="tab-panel active">
         <div class="panel-grid-two">
-          <!-- Left: Live Interactive Shopping List -->
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2>Live Shopping List</h2>
-                <p class="card-subtitle">Manage your synced shopping list directly from Simple Core. Changes merge automatically with your phones.</p>
-              </div>
-              <div class="header-pills">
-                <button type="button" class="filter-chip active" data-filter="all">All</button>
-                <button type="button" class="filter-chip" data-filter="pending">To Buy</button>
-                <button type="button" class="filter-chip" data-filter="completed">Crossed</button>
+          <!-- Left: App-Style Shopping List Card -->
+          <div class="card ssl-app-card">
+            <!-- App Header -->
+            <div class="ssl-header">
+              <div class="ssl-header-left">
+                <div class="ssl-logo-mark" aria-hidden="true">
+                  <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"></path>
+                    <line x1="3" y1="6" x2="21" y2="6"></line>
+                    <path d="M16 10a4 4 0 0 1-8 0"></path>
+                  </svg>
+                </div>
+                <div>
+                  <h2 class="ssl-title">Shopping List</h2>
+                  <p class="ssl-subtitle" id="ssl-items-summary">0 items</p>
+                </div>
               </div>
             </div>
 
-            <!-- Add Item Bar -->
-            <form id="shopping-add-form" class="add-item-bar">
-              <input type="text" id="shopping-item-input" placeholder="Add grocery item (e.g. Greek Yogurt, Eggs)..." maxlength="120" required />
-              <button type="submit" class="btn btn-primary">Add Item</button>
-            </form>
+            <!-- Quick Add Section -->
+            <div class="ssl-add-section">
+              <form id="shopping-add-form" autocomplete="off">
+                <div class="ssl-input-wrapper">
+                  <input type="text" id="shopping-item-input" placeholder="Add item (e.g. Milk)" maxlength="120" autocomplete="off" required />
+                  <button type="submit" class="ssl-add-btn">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                      <line x1="12" y1="5" x2="12" y2="19"></line>
+                      <line x1="5" y1="12" x2="19" y2="12"></line>
+                    </svg>
+                    <span>Add</span>
+                  </button>
+                </div>
+              </form>
+            </div>
 
-            <!-- Search & Bulk Actions -->
-            <div class="list-toolbar">
-              <div class="search-box">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <!-- List Actions Bar (Search Icon on Left, Sync + Compact + Eye Toggles on Right) -->
+            <div class="ssl-filter-bar">
+              <div class="ssl-filter-default" id="ssl-filter-default">
+                <button type="button" id="btn-ssl-toggle-search" class="ssl-icon-btn" title="Search" aria-label="Search">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                  </svg>
+                </button>
+                <div class="ssl-quick-actions">
+                  <button type="button" id="btn-ssl-sync" class="ssl-icon-btn" title="Refresh list" aria-label="Refresh list">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path>
+                    </svg>
+                  </button>
+                  <button type="button" id="btn-ssl-compact" class="ssl-icon-btn" title="Compact view" aria-label="Compact view">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <line x1="3" y1="6" x2="21" y2="6"></line>
+                      <line x1="3" y1="12" x2="21" y2="12"></line>
+                      <line x1="3" y1="18" x2="21" y2="18"></line>
+                    </svg>
+                  </button>
+                  <button type="button" id="btn-ssl-hide-completed" class="ssl-icon-btn" title="Hide crossed items" aria-label="Hide crossed items">
+                    <svg id="ssl-eye-open" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                      <circle cx="12" cy="12" r="3"></circle>
+                    </svg>
+                    <svg id="ssl-eye-closed" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="hidden">
+                      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path>
+                      <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path>
+                      <line x1="1" y1="1" x2="23" y2="23"></line>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Full-Width Expanded Search Bar -->
+              <div class="ssl-search-expanded hidden" id="ssl-search-expanded">
+                <svg class="ssl-search-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                   <circle cx="11" cy="11" r="8"></circle>
                   <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
                 </svg>
-                <input type="text" id="shopping-search-input" placeholder="Filter items..." />
-              </div>
-              <div class="bulk-btns">
-                <button type="button" id="btn-uncheck-all" class="btn btn-ghost btn-sm" title="Uncross all items for your next trip">Reset Checks</button>
-                <button type="button" id="btn-clear-completed" class="btn btn-ghost btn-sm">Clear Crossed</button>
+                <input type="search" id="shopping-search-input" placeholder="Search items..." maxlength="120" autocomplete="off" />
+                <button type="button" id="btn-ssl-close-search" class="ssl-icon-btn ssl-search-close" title="Close search" aria-label="Close search">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                  </svg>
+                </button>
               </div>
             </div>
 
-            <!-- Shopping Items List -->
-            <ul id="shopping-items-list" class="shopping-list"></ul>
+            <!-- Shopping Items Container -->
+            <div class="ssl-items-body">
+              <ul id="shopping-items-list" class="shopping-list"></ul>
 
-            <!-- Empty State -->
-            <div id="shopping-empty-state" class="empty-state hidden">
-              <div class="empty-icon">🛒</div>
-              <h3>No items found</h3>
-              <p>Add an item above or sync from your phone's Simple Shopping List app.</p>
+              <!-- Empty List State -->
+              <div id="shopping-empty-state" class="empty-state hidden">
+                <div class="ssl-empty-bag">
+                  <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"></path>
+                    <line x1="3" y1="6" x2="21" y2="6"></line>
+                    <path d="M16 10a4 4 0 0 1-8 0"></path>
+                  </svg>
+                </div>
+                <h3>Your list is empty</h3>
+                <p>Type what you need above and hit Add. Tap items to cross them off as you shop!</p>
+              </div>
+
+              <!-- Empty Search State -->
+              <div id="shopping-empty-search" class="empty-state hidden">
+                <h3>No matching items</h3>
+                <p id="shopping-empty-search-desc">Try searching for something else.</p>
+                <button type="button" id="btn-ssl-clear-search" class="ssl-footer-btn" style="margin-top: 8px; color: var(--accent-color);">Clear search</button>
+              </div>
+            </div>
+
+            <!-- Bottom Actions Footer (Matches App Footer) -->
+            <div class="ssl-footer">
+              <button type="button" id="btn-clear-completed" class="ssl-footer-btn">Clear Done</button>
+              <button type="button" id="btn-clear-all-items" class="ssl-footer-btn">Clear All</button>
+              <button type="button" id="btn-uncheck-all" class="ssl-footer-btn">Reset checks</button>
             </div>
           </div>
 

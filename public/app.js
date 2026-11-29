@@ -7,13 +7,16 @@
   const STORAGE_KEYS = {
     SYNC_KEY: 'simple_core_admin_sync_key_v1',
     THEME: 'simple_core_admin_theme_v1',
-    QR_HOST: 'simple_core_admin_qr_host_v1'
+    QR_HOST: 'simple_core_admin_qr_host_v1',
+    COMPACT: 'simple_core_admin_compact_v1'
   };
 
   let syncKey = localStorage.getItem(STORAGE_KEYS.SYNC_KEY) || 'simple-core-key';
   let serverInfo = null;
   let shoppingItems = [];
-  let shoppingFilter = 'all';
+  let hideCompleted = false;
+  let compactView = localStorage.getItem(STORAGE_KEYS.COMPACT) === 'true';
+  let isSearchOpen = false;
   let shoppingSearch = '';
   let showSyncKeyPlain = false;
   let editingItemId = null;
@@ -170,12 +173,36 @@
   function renderShoppingList() {
     const listEl = el('shopping-items-list');
     const emptyEl = el('shopping-empty-state');
+    const emptySearchEl = el('shopping-empty-search');
+    const emptySearchDesc = el('shopping-empty-search-desc');
+    const summaryEl = el('ssl-items-summary');
     if (!listEl) return;
 
+    listEl.classList.toggle('compact-view', compactView);
+    const compactBtn = el('btn-ssl-compact');
+    if (compactBtn) compactBtn.classList.toggle('active', compactView);
+
+    const total = shoppingItems.length;
+    const completedCount = shoppingItems.filter(i => i.completed).length;
+    const pendingCount = total - completedCount;
+
     const query = shoppingSearch.trim().toLowerCase();
+
+    if (summaryEl) {
+      if (total === 0) {
+        summaryEl.textContent = '0 items';
+      } else if (query) {
+        const matchCount = shoppingItems.filter(i => i.text.toLowerCase().includes(query)).length;
+        summaryEl.textContent = `${matchCount} / ${total}`;
+      } else if (pendingCount === 0) {
+        summaryEl.textContent = 'All done! 🎉';
+      } else {
+        summaryEl.textContent = `${pendingCount} remaining of ${total}`;
+      }
+    }
+
     const filtered = shoppingItems.filter(item => {
-      if (shoppingFilter === 'pending' && item.completed) return false;
-      if (shoppingFilter === 'completed' && !item.completed) return false;
+      if (hideCompleted && item.completed) return false;
       if (query && !item.text.toLowerCase().includes(query)) return false;
       return true;
     });
@@ -188,22 +215,45 @@
 
     if (filtered.length === 0) {
       listEl.innerHTML = '';
-      emptyEl.classList.remove('hidden');
+      listEl.classList.add('hidden');
+      if (query) {
+        emptyEl.classList.add('hidden');
+        if (emptySearchEl) emptySearchEl.classList.remove('hidden');
+        if (emptySearchDesc) emptySearchDesc.textContent = `No items match "${shoppingSearch.trim()}".`;
+      } else {
+        if (emptySearchEl) emptySearchEl.classList.add('hidden');
+        emptyEl.classList.remove('hidden');
+      }
       return;
     }
 
+    listEl.classList.remove('hidden');
     emptyEl.classList.add('hidden');
+    if (emptySearchEl) emptySearchEl.classList.add('hidden');
+
     listEl.innerHTML = filtered.map(item => `
       <li class="shopping-item ${item.completed ? 'completed' : ''}" data-id="${escapeHtml(item.id)}">
         <div class="shopping-item-left">
-          <div class="check-circle">
-            ${item.completed ? '✓' : ''}
+          <div class="check-circle" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="20 6 9 17 4 12"></polyline>
+            </svg>
           </div>
           <span class="shopping-item-text">${escapeHtml(item.text)}</span>
         </div>
         <div class="shopping-item-actions">
-          <button type="button" class="item-btn edit" title="Edit item">✏️</button>
-          <button type="button" class="item-btn delete" title="Delete item">🗑️</button>
+          <button type="button" class="item-btn edit" title="Edit" aria-label="Edit ${escapeHtml(item.text)}">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 20h9"></path>
+              <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+            </svg>
+          </button>
+          <button type="button" class="item-btn delete" title="Delete" aria-label="Delete ${escapeHtml(item.text)}">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+            </svg>
+          </button>
         </div>
       </li>
     `).join('');
@@ -426,20 +476,64 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
       }
     });
 
-    // Shopping List Filter Chips & Search
-    document.querySelectorAll('.filter-chip').forEach(chip => {
-      chip.addEventListener('click', () => {
-        document.querySelectorAll('.filter-chip').forEach(c => c.classList.remove('active'));
-        chip.classList.add('active');
-        shoppingFilter = chip.dataset.filter;
+    // App-style Search, Sync, Compact View & Eye Toggle Controls
+    function toggleSslSearch(open) {
+      isSearchOpen = open !== undefined ? Boolean(open) : !isSearchOpen;
+      el('ssl-filter-default').classList.toggle('hidden', isSearchOpen);
+      el('ssl-search-expanded').classList.toggle('hidden', !isSearchOpen);
+      const sInput = el('shopping-search-input');
+      if (isSearchOpen) {
+        sInput.value = '';
+        shoppingSearch = '';
+        sInput.focus();
+      } else {
+        sInput.value = '';
+        shoppingSearch = '';
         renderShoppingList();
-      });
-    });
+      }
+    }
 
+    if (el('btn-ssl-toggle-search')) {
+      el('btn-ssl-toggle-search').addEventListener('click', () => toggleSslSearch(true));
+    }
+    if (el('btn-ssl-close-search')) {
+      el('btn-ssl-close-search').addEventListener('click', () => toggleSslSearch(false));
+    }
+    if (el('btn-ssl-clear-search')) {
+      el('btn-ssl-clear-search').addEventListener('click', () => toggleSslSearch(false));
+    }
     el('shopping-search-input').addEventListener('input', (e) => {
       shoppingSearch = e.target.value;
       renderShoppingList();
     });
+
+    if (el('btn-ssl-sync')) {
+      el('btn-ssl-sync').addEventListener('click', async () => {
+        await refreshAll();
+        showToast('Synced successfully! 🎉');
+      });
+    }
+
+    if (el('btn-ssl-compact')) {
+      el('btn-ssl-compact').addEventListener('click', () => {
+        compactView = !compactView;
+        localStorage.setItem(STORAGE_KEYS.COMPACT, String(compactView));
+        renderShoppingList();
+        showToast(compactView ? 'Compact view enabled' : 'Compact view disabled');
+      });
+    }
+
+    if (el('btn-ssl-hide-completed')) {
+      el('btn-ssl-hide-completed').addEventListener('click', () => {
+        hideCompleted = !hideCompleted;
+        el('ssl-eye-open').classList.toggle('hidden', hideCompleted);
+        el('ssl-eye-closed').classList.toggle('hidden', !hideCompleted);
+        el('btn-ssl-hide-completed').classList.toggle('active', hideCompleted);
+        el('btn-ssl-hide-completed').title = hideCompleted ? 'Show crossed items' : 'Hide crossed items';
+        renderShoppingList();
+        showToast(hideCompleted ? 'Crossed items hidden' : 'Crossed items visible');
+      });
+    }
 
     // Shopping List Item Click (Toggle / Edit / Delete)
     el('shopping-items-list').addEventListener('click', async (e) => {
@@ -519,17 +613,43 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
     });
 
     el('btn-clear-completed').addEventListener('click', async () => {
+      const count = shoppingItems.filter(i => i.completed).length;
+      if (count === 0) {
+        showToast('No crossed items to clear');
+        return;
+      }
+      if (!confirm(`Remove ${count} crossed-off item${count > 1 ? 's' : ''}?`)) return;
       try {
         const res = await apiFetch('/api/v1/shopping-list/actions', {
           method: 'POST',
           body: JSON.stringify({ action: 'clear-completed' })
         });
         await refreshAll();
-        showToast(`Cleared ${res.clearedCount} crossed item(s)`);
+        showToast(`Cleared ${res.clearedCount} item(s)`);
       } catch (err) {
         showToast(err.message);
       }
     });
+
+    if (el('btn-clear-all-items')) {
+      el('btn-clear-all-items').addEventListener('click', async () => {
+        if (shoppingItems.length === 0) {
+          showToast('List is already empty');
+          return;
+        }
+        if (!confirm('Are you sure you want to clear all items?')) return;
+        try {
+          await apiFetch('/api/v1/shopping-list/actions', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'clear-all' })
+          });
+          await refreshAll();
+          showToast('All items cleared');
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    }
 
     // Quick Connection Copy & Visibility
     el('btn-toggle-key-vis').addEventListener('click', () => {
