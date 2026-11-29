@@ -140,6 +140,10 @@
           <span>🛒 Shopping List</span>
           <span class="tab-pill" id="tab-pill-shopping">0</span>
         </button>
+        <button type="button" class="nav-tab" data-tab="tab-budget">
+          <span>💰 Budget Insights</span>
+          <span class="tab-pill" id="tab-pill-budget">0</span>
+        </button>
         <button type="button" class="nav-tab" data-tab="tab-apps">
           <span>📦 Simple Series Hub</span>
         </button>
@@ -352,7 +356,170 @@
         </div>
       </section>
 
-      <!-- TAB 2: Simple Series Apps Hub -->
+      <!-- TAB 2: Budget Tracker Data Insights & Ledger -->
+      <section id="tab-budget" class="tab-panel">
+        <!-- Scope & Toolbar -->
+        <div class="card budget-toolbar-card">
+          <div class="budget-toolbar-top">
+            <div>
+              <h2>💰 Budget Analytics &amp; Insights</h2>
+              <p class="card-subtitle" id="budget-sync-subtitle">Deep financial insights synced with Simple Budget Tracker</p>
+            </div>
+            <div class="budget-toolbar-actions">
+              <button type="button" id="btn-budget-add-entry" class="btn btn-primary btn-sm">+ Add Entry</button>
+              <button type="button" id="btn-budget-edit-settings" class="btn btn-secondary btn-sm">⚙️ Budget &amp; Savings</button>
+              <button type="button" id="btn-budget-pair" class="btn btn-secondary btn-sm">📱 Pair Budget App</button>
+              <button type="button" id="btn-budget-export-csv" class="btn btn-ghost btn-sm">⬇️ CSV</button>
+              <label class="btn btn-ghost btn-sm file-label">
+                ⬆️ Import JSON
+                <input type="file" id="input-import-budget-json" accept=".json,application/json" hidden />
+              </label>
+              <button type="button" id="btn-budget-simulate" class="btn btn-ghost btn-sm" title="Push a sample entry to test sync">⚡ Test Sync</button>
+            </div>
+          </div>
+
+          <div class="budget-filters-row">
+            <div class="budget-year-nav">
+              <button type="button" id="btn-budget-prev-year" class="btn btn-ghost btn-sm" aria-label="Previous year">‹</button>
+              <strong id="budget-active-year">2026</strong>
+              <button type="button" id="btn-budget-next-year" class="btn btn-ghost btn-sm" aria-label="Next year">›</button>
+            </div>
+
+            <select id="budget-filter-month" class="budget-select" aria-label="Filter by month">
+              <option value="all">Full Year (All 12 Months)</option>
+            </select>
+
+            <select id="budget-filter-type" class="budget-select" aria-label="Filter by type">
+              <option value="all">All Types</option>
+              <option value="expense">Expenses Only</option>
+              <option value="income">Income Only</option>
+            </select>
+
+            <select id="budget-filter-category" class="budget-select" aria-label="Filter by category">
+              <option value="all">All Categories</option>
+            </select>
+
+            <input type="search" id="budget-search-input" class="budget-search" placeholder="Search category or amount..." autocomplete="off" />
+          </div>
+        </div>
+
+        <!-- 6 Executive KPI Insight Cards -->
+        <div class="budget-kpi-grid">
+          <div class="budget-kpi-card">
+            <span class="kpi-label">Total Spent</span>
+            <strong class="kpi-value" id="kpi-total-spent">$0.00</strong>
+            <span class="kpi-sub" id="kpi-spent-trend">No prior period data</span>
+          </div>
+          <div class="budget-kpi-card">
+            <span class="kpi-label">Effective Budget</span>
+            <strong class="kpi-value" id="kpi-effective-budget">$0.00</strong>
+            <span class="kpi-sub" id="kpi-income-sub">+$0.00 income</span>
+          </div>
+          <div class="budget-kpi-card">
+            <span class="kpi-label">Net Position &amp; Savings Rate</span>
+            <strong class="kpi-value" id="kpi-net-position">+$0.00</strong>
+            <span class="kpi-sub" id="kpi-savings-rate">0% saved</span>
+          </div>
+          <div class="budget-kpi-card">
+            <span class="kpi-label">Daily Burn &amp; Forecast</span>
+            <strong class="kpi-value" id="kpi-daily-burn">$0.00/day</strong>
+            <span class="kpi-sub" id="kpi-forecast-sub">On track</span>
+          </div>
+          <div class="budget-kpi-card">
+            <span class="kpi-label">Avg Transaction</span>
+            <strong class="kpi-value" id="kpi-avg-tx">$0.00</strong>
+            <span class="kpi-sub" id="kpi-tx-count">0 transactions</span>
+          </div>
+          <div class="budget-kpi-card">
+            <span class="kpi-label">Total Wealth Position</span>
+            <strong class="kpi-value" id="kpi-wealth">$0.00</strong>
+            <span class="kpi-sub" id="kpi-base-savings">Base savings: $0.00</span>
+          </div>
+        </div>
+
+        <!-- Automated Smart Insights Strip -->
+        <div id="budget-smart-insights" class="smart-insights-strip"></div>
+
+        <!-- Charts Row: 12-Month Trend + Category Donut -->
+        <div class="budget-charts-grid">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Monthly Spending vs. Budget &amp; Income</h3>
+                <p class="card-subtitle" id="chart-monthly-subtitle">12-month cashflow comparison with budget line</p>
+              </div>
+              <div class="chart-legend">
+                <span class="legend-item"><span class="legend-dot dot-expense"></span>Spent</span>
+                <span class="legend-item"><span class="legend-dot dot-income"></span>Income</span>
+                <span class="legend-item"><span class="legend-line"></span>Budget</span>
+              </div>
+            </div>
+            <div id="budget-monthly-chart" class="svg-chart-wrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Category Distribution</h3>
+                <p class="card-subtitle">Share of expenses by category</p>
+              </div>
+            </div>
+            <div class="donut-layout">
+              <div id="budget-category-donut" class="donut-svg-wrap"></div>
+              <div id="budget-category-breakdown" class="category-breakdown-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Insights Row 2: Day-of-Week Spending Pattern + Top Transactions -->
+        <div class="budget-charts-grid">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Spending by Day of Week</h3>
+                <p class="card-subtitle">Discover your highest-spending weekdays &amp; weekends</p>
+              </div>
+            </div>
+            <div id="budget-weekday-chart" class="svg-chart-wrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Category Efficiency &amp; Averages</h3>
+                <p class="card-subtitle">Average ticket size and frequency per category</p>
+              </div>
+            </div>
+            <div id="budget-category-stats-table" class="mini-stats-table"></div>
+          </div>
+        </div>
+
+        <!-- Full Filterable Ledger Table -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Synced Transactions Ledger</h3>
+              <p class="card-subtitle" id="budget-ledger-subtitle">0 entries shown • Edits and deletions sync back to your devices</p>
+            </div>
+          </div>
+          <div class="ledger-table-wrap">
+            <table class="ledger-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Category</th>
+                  <th>Type</th>
+                  <th class="num-col">Amount</th>
+                  <th class="actions-col">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="budget-ledger-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: Simple Series Apps Hub -->
       <section id="tab-apps" class="tab-panel">
         <div class="card">
           <div class="card-header">
@@ -467,6 +634,10 @@
         <button type="button" id="btn-close-pair-modal" class="btn btn-icon">&times;</button>
       </div>
       <div class="modal-body">
+        <div class="pair-app-switch" id="pair-app-switch">
+          <button type="button" class="pair-app-btn active" data-app="shopping-list">🛒 Shopping List</button>
+          <button type="button" class="pair-app-btn" data-app="budget-tracker">💰 Budget Tracker</button>
+        </div>
         <div class="qr-wrapper" id="qr-svg-container"></div>
         <div class="form-group">
           <label for="qr-host-override">TrueNAS LAN IP / Host URL (edit if needed for QR code):</label>
@@ -501,10 +672,87 @@
     </div>
   </div>
 
+  <!-- Add / Edit Budget Entry Modal -->
+  <div id="budget-entry-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2 id="budget-entry-modal-title">Add Budget Entry</h2>
+        <button type="button" id="btn-close-budget-entry" class="btn btn-icon">&times;</button>
+      </div>
+      <form id="budget-entry-form" class="modal-body">
+        <div class="form-group">
+          <label for="budget-entry-type">Type</label>
+          <select id="budget-entry-type" class="budget-select" style="width:100%;">
+            <option value="expense">Expense</option>
+            <option value="income">Income</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="budget-entry-category">Category</label>
+          <select id="budget-entry-category" class="budget-select" style="width:100%;"></select>
+        </div>
+        <div class="form-group">
+          <label for="budget-entry-amount">Amount</label>
+          <input type="number" step="0.01" min="0.01" id="budget-entry-amount" placeholder="0.00" required />
+        </div>
+        <div class="form-group">
+          <label for="budget-entry-date">Date</label>
+          <input type="date" id="budget-entry-date" required />
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="btn-cancel-budget-entry" class="btn btn-secondary">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Entry</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Budget Settings Modal -->
+  <div id="budget-settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>Budget &amp; Savings Settings</h2>
+        <button type="button" id="btn-close-budget-settings" class="btn btn-icon">&times;</button>
+      </div>
+      <form id="budget-settings-form" class="modal-body">
+        <div class="form-group">
+          <label for="budget-setting-monthly">Default Monthly Budget</label>
+          <input type="number" step="0.01" min="0" id="budget-setting-monthly" required />
+        </div>
+        <div class="form-group">
+          <label for="budget-setting-savings">Current Savings</label>
+          <input type="number" step="0.01" id="budget-setting-savings" required />
+        </div>
+        <div class="form-group">
+          <label for="budget-setting-currency">Currency Symbol</label>
+          <select id="budget-setting-currency" class="budget-select" style="width:100%;">
+            <option value="$">$ (USD)</option>
+            <option value="€">€ (EUR)</option>
+            <option value="£">£ (GBP)</option>
+            <option value="zł">zł (PLN)</option>
+            <option value="₺">₺ (TRY)</option>
+            <option value="¥">¥ (JPY/CNY)</option>
+            <option value="₹">₹ (INR)</option>
+            <option value="CHF">CHF</option>
+            <option value="kr">kr</option>
+            <option value="R$">R$</option>
+            <option value="CA$">CA$</option>
+            <option value="A$">A$</option>
+          </select>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="btn-cancel-budget-settings" class="btn btn-secondary">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Settings</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="qr.js"></script>
+  <script src="budget-insights.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

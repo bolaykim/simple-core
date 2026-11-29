@@ -20,6 +20,7 @@
   let shoppingSearch = '';
   let showSyncKeyPlain = false;
   let editingItemId = null;
+  let pairTargetApp = 'shopping-list';
 
   // --- DOM Elements ---
   const el = (id) => document.getElementById(id);
@@ -83,12 +84,13 @@
     el('dashboard-main').classList.toggle('hidden', locked);
   }
 
-  // --- Load Server Info & Shopping List ---
+  // --- Load Server Info, Shopping List & Budget Data ---
   async function refreshAll() {
     try {
-      const [infoData, listData] = await Promise.all([
+      const [infoData, listData, budgetData] = await Promise.all([
         apiFetch('/api/v1/info'),
-        apiFetch('/api/v1/shopping-list/items')
+        apiFetch('/api/v1/shopping-list/items'),
+        apiFetch('/api/v1/budget-tracker/data')
       ]);
 
       serverInfo = infoData;
@@ -96,6 +98,9 @@
 
       renderHeaderAndStats();
       renderShoppingList();
+      if (window.SimpleCoreBudget && typeof window.SimpleCoreBudget.updateData === 'function') {
+        window.SimpleCoreBudget.updateData(budgetData);
+      }
       renderConnectionDetails();
       renderAppsHub();
       renderDevicesAndLogs();
@@ -363,10 +368,16 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
   }
 
   // --- QR Code Pairing Modal ---
-  function openPairModal() {
+  function openPairModal(targetApp) {
+    if (targetApp === 'budget-tracker' || targetApp === 'shopping-list') {
+      pairTargetApp = targetApp;
+    }
     const modal = el('pair-modal');
     const hostInput = el('qr-host-override');
     hostInput.value = getBaseServerUrl();
+    document.querySelectorAll('.pair-app-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.app === pairTargetApp);
+    });
     updateQrCodeDisplay();
     modal.classList.remove('hidden');
   }
@@ -377,12 +388,10 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
     renderConnectionDetails();
 
     const serverName = (serverInfo && serverInfo.serverName) || 'Simple Core';
-    // Use HTTP /pair URL with hash fragment so 100% of phone cameras open it cleanly
-    // (and /pair automatically launches simpleshoppinglist://pair?... to pre-fill the app!)
-    const qrPayload = `${hostUrl}/pair#url=${encodeURIComponent(hostUrl)}&key=${encodeURIComponent(syncKey)}&name=${encodeURIComponent(serverName)}`;
+    const qrPayload = `${hostUrl}/pair#app=${encodeURIComponent(pairTargetApp)}&url=${encodeURIComponent(hostUrl)}&key=${encodeURIComponent(syncKey)}&name=${encodeURIComponent(serverName)}`;
 
     el('modal-sync-key-display').textContent = syncKey;
-    el('modal-endpoint-display').textContent = `${hostUrl}/api/v1/sync/shopping-list`;
+    el('modal-endpoint-display').textContent = `${hostUrl}/api/v1/sync/${pairTargetApp}`;
 
     try {
       el('qr-svg-container').innerHTML = window.SimpleQR.toSVG(qrPayload);
@@ -677,10 +686,17 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
     });
 
     // Pair Modal
-    el('btn-open-pair-modal').addEventListener('click', openPairModal);
-    el('btn-show-qr-inline').addEventListener('click', openPairModal);
+    el('btn-open-pair-modal').addEventListener('click', () => openPairModal());
+    el('btn-show-qr-inline').addEventListener('click', () => openPairModal('shopping-list'));
     el('btn-close-pair-modal').addEventListener('click', () => el('pair-modal').classList.add('hidden'));
     el('qr-host-override').addEventListener('input', updateQrCodeDisplay);
+    document.querySelectorAll('.pair-app-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        pairTargetApp = btn.dataset.app || 'shopping-list';
+        document.querySelectorAll('.pair-app-btn').forEach(b => b.classList.toggle('active', b === btn));
+        updateQrCodeDisplay();
+      });
+    });
 
     // Export / Import Shopping List JSON
     el('btn-export-shopping-json').addEventListener('click', () => {
@@ -840,5 +856,13 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
   // --- Init ---
   initTheme();
   setupEvents();
+  if (window.SimpleCoreBudget && typeof window.SimpleCoreBudget.init === 'function') {
+    window.SimpleCoreBudget.init({
+      apiFetch,
+      showToast,
+      refreshAll,
+      openPairModal
+    });
+  }
   refreshAll();
 })();

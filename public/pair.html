@@ -100,10 +100,13 @@
   <div class="pair-card">
     <img src="icons/icon.svg" alt="Simple Core" class="logo" />
     <h1 id="pair-title">Pair with Simple Core</h1>
-    <p>Tap the button below to open <strong>Simple Shopping List</strong> and automatically fill in your Server URL &amp; Sync Key.</p>
+    <p id="pair-desc">Choose your Simple Series app below to automatically fill in your Server URL &amp; Sync Key.</p>
 
-    <a id="btn-launch-app" href="#" class="btn-open">
-      📱 Open in Simple Shopping List
+    <a id="btn-launch-budget" href="#" class="btn-open" style="margin-bottom: 10px;">
+      💰 Open in Simple Budget Tracker
+    </a>
+    <a id="btn-launch-shopping" href="#" class="btn-open" style="background: linear-gradient(135deg, #3b82f6, #2563eb); box-shadow: 0 4px 12px rgba(59, 130, 246, 0.25);">
+      🛒 Open in Simple Shopping List
     </a>
 
     <div class="details-box">
@@ -127,22 +130,27 @@
       var serverUrl = (hashParams.get('url') || queryParams.get('url') || window.location.origin).replace(/\/+$/, '');
       var syncKey = hashParams.get('key') || queryParams.get('key') || '';
       var serverName = hashParams.get('name') || queryParams.get('name') || 'Simple Core';
+      var appTarget = (hashParams.get('app') || queryParams.get('app') || 'shopping-list').toLowerCase();
 
       document.getElementById('pair-title').textContent = 'Pair with ' + serverName;
       document.getElementById('val-url').textContent = serverUrl;
       document.getElementById('val-key').textContent = syncKey || '(Not provided)';
 
-      var deepLink = 'simpleshoppinglist://pair?url=' + encodeURIComponent(serverUrl) +
+      var qs = '?url=' + encodeURIComponent(serverUrl) +
         '&key=' + encodeURIComponent(syncKey) +
         '&name=' + encodeURIComponent(serverName);
 
-      var btn = document.getElementById('btn-launch-app');
-      btn.setAttribute('href', deepLink);
+      var shoppingLink = 'simpleshoppinglist://pair' + qs;
+      var budgetLink = 'simplebudgettracker://pair' + qs;
 
-      // Automatically trigger deep link into Simple Shopping List if installed
+      document.getElementById('btn-launch-shopping').setAttribute('href', shoppingLink);
+      document.getElementById('btn-launch-budget').setAttribute('href', budgetLink);
+
+      // Automatically trigger deep link into the requested Simple Series app
+      var autoLink = appTarget === 'budget-tracker' ? budgetLink : shoppingLink;
       setTimeout(function() {
-        window.location.href = deepLink;
-      }, 180);
+        window.location.href = autoLink;
+      }, 220);
     })();
   </script>
 </body>
