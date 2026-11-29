@@ -294,7 +294,30 @@ function sanitizeItem(rawItem, appId) {
     };
   }
 
-  // Generic / Budget Tracker item preservation
+  if (appId === 'budget-tracker') {
+    const type = rawItem.type === 'income' ? 'income' : 'expense';
+    const rawAmt = typeof rawItem.amount === 'number'
+      ? rawItem.amount
+      : parseFloat(String(rawItem.amount || '0').replace(/,/g, '.').replace(/[^0-9.-]/g, ''));
+    const amount = Number.isFinite(rawAmt) && rawAmt >= 0 ? Math.round(rawAmt * 100) / 100 : 0;
+    const category = String(rawItem.category || (type === 'income' ? 'salary' : 'other')).trim();
+    const d = new Date(createdAt);
+    const defaultMonthKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const monthKey = (typeof rawItem.monthKey === 'string' && /^\d{4}-\d{2}$/.test(rawItem.monthKey))
+      ? rawItem.monthKey
+      : defaultMonthKey;
+    return {
+      id,
+      type,
+      amount,
+      category,
+      createdAt,
+      updatedAt,
+      monthKey
+    };
+  }
+
+  // Generic item preservation
   return {
     ...rawItem,
     id,
@@ -998,6 +1021,158 @@ async function handleRequest(req, res) {
       return;
     }
 
+    // 6b. Budget Tracker Granular CRUD & Settings Endpoints
+    if (pathname === '/api/v1/budget-tracker/data' && req.method === 'GET') {
+      const bucket = ensureAppBucket('budget-tracker');
+      sendJson(res, 200, {
+        ok: true,
+        items: bucket.items,
+        deletedMap: bucket.deletedMap,
+        settings: bucket.settings || {},
+        settingsUpdatedAt: bucket.settingsUpdatedAt || 0,
+        lastSyncedAt: bucket.lastSyncedAt || 0,
+        updatedBy: bucket.updatedBy || ''
+      });
+      return;
+    }
+
+    if (pathname === '/api/v1/budget-tracker/items') {
+      const bucket = ensureAppBucket('budget-tracker');
+
+      if (req.method === 'GET') {
+        sendJson(res, 200, {
+          ok: true,
+          items: bucket.items,
+          deletedMap: bucket.deletedMap,
+          settings: bucket.settings || {},
+          lastSyncedAt: bucket.lastSyncedAt
+        });
+        return;
+      }
+
+      if (req.method === 'POST') {
+        const amount = parseFloat(String(body.amount || '0').replace(/,/g, '.'));
+        if (!Number.isFinite(amount) || amount <= 0) {
+          sendJson(res, 400, { ok: false, error: 'Valid positive amount is required' });
+          return;
+        }
+        const now = Date.now();
+        const ts = Number(body.createdAt) || now;
+        const d = new Date(ts);
+        const type = body.type === 'income' ? 'income' : 'expense';
+        const category = String(body.category || (type === 'income' ? 'salary' : 'other')).trim();
+        const monthKey = (typeof body.monthKey === 'string' && /^\d{4}-\d{2}$/.test(body.monthKey))
+          ? body.monthKey
+          : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+
+        const newItem = {
+          id: body.id || ('exp_' + now + '_' + Math.random().toString(36).substring(2, 6)),
+          type,
+          amount: Math.round(amount * 100) / 100,
+          category,
+          createdAt: ts,
+          updatedAt: now,
+          monthKey
+        };
+        bucket.items.unshift(newItem);
+        bucket.items.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+        bucket.lastSyncedAt = now;
+        bucket.updatedBy = body.deviceName || 'Simple Core Dashboard';
+        addSyncLog('budget-tracker', bucket.updatedBy, `Added ${type} (${category}: ${newItem.amount})`, bucket.items.length);
+        saveDatabase(false);
+
+        sendJson(res, 201, { ok: true, item: newItem, items: bucket.items });
+        return;
+      }
+    }
+
+    if (pathname.startsWith('/api/v1/budget-tracker/items/')) {
+      const itemId = decodeURIComponent(pathname.slice('/api/v1/budget-tracker/items/'.length));
+      const bucket = ensureAppBucket('budget-tracker');
+      const now = Date.now();
+
+      if (req.method === 'PATCH' || req.method === 'PUT') {
+        const item = bucket.items.find(i => i.id === itemId);
+        if (!item) {
+          sendJson(res, 404, { ok: false, error: 'Budget entry not found' });
+          return;
+        }
+        if (body.type === 'income' || body.type === 'expense') {
+          item.type = body.type;
+        }
+        if (typeof body.category === 'string' && body.category.trim()) {
+          item.category = body.category.trim();
+        }
+        if (typeof body.amount !== 'undefined') {
+          const amt = parseFloat(String(body.amount).replace(/,/g, '.'));
+          if (Number.isFinite(amt) && amt > 0) {
+            item.amount = Math.round(amt * 100) / 100;
+          }
+        }
+        if (typeof body.createdAt === 'number' && body.createdAt > 0) {
+          item.createdAt = body.createdAt;
+          const d = new Date(item.createdAt);
+          item.monthKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        }
+        item.updatedAt = now;
+        bucket.lastSyncedAt = now;
+        bucket.updatedBy = body.deviceName || 'Simple Core Dashboard';
+        addSyncLog('budget-tracker', bucket.updatedBy, `Updated ${item.category} (${item.amount})`, bucket.items.length);
+        saveDatabase(false);
+
+        sendJson(res, 200, { ok: true, item, items: bucket.items });
+        return;
+      }
+
+      if (req.method === 'DELETE') {
+        const idx = bucket.items.findIndex(i => i.id === itemId);
+        const removed = idx !== -1 ? bucket.items[idx] : null;
+        if (idx !== -1) {
+          bucket.items.splice(idx, 1);
+        }
+        bucket.deletedMap[itemId] = now;
+        bucket.lastSyncedAt = now;
+        bucket.updatedBy = body.deviceName || 'Simple Core Dashboard';
+        addSyncLog('budget-tracker', bucket.updatedBy, `Deleted ${removed ? `${removed.category} (${removed.amount})` : itemId}`, bucket.items.length);
+        saveDatabase(false);
+
+        sendJson(res, 200, { ok: true, deletedId: itemId, items: bucket.items, deletedMap: bucket.deletedMap });
+        return;
+      }
+    }
+
+    if (pathname === '/api/v1/budget-tracker/settings' && req.method === 'POST') {
+      const bucket = ensureAppBucket('budget-tracker');
+      const now = Date.now();
+      if (!bucket.settings || typeof bucket.settings !== 'object') {
+        bucket.settings = {};
+      }
+      if (typeof body.monthlyBudget !== 'undefined') {
+        const b = parseFloat(body.monthlyBudget);
+        if (Number.isFinite(b) && b >= 0) bucket.settings.monthlyBudget = Math.round(b * 100) / 100;
+      }
+      if (typeof body.currentSavings !== 'undefined') {
+        const s = parseFloat(body.currentSavings);
+        if (Number.isFinite(s)) bucket.settings.currentSavings = Math.round(s * 100) / 100;
+      }
+      if (typeof body.currency === 'string' && body.currency.trim()) {
+        bucket.settings.currency = body.currency.trim();
+      }
+      if (body.monthlyBudgetsByMonth && typeof body.monthlyBudgetsByMonth === 'object') {
+        bucket.settings.monthlyBudgetsByMonth = {
+          ...(bucket.settings.monthlyBudgetsByMonth || {}),
+          ...body.monthlyBudgetsByMonth
+        };
+      }
+      bucket.settingsUpdatedAt = now;
+      bucket.lastSyncedAt = now;
+      bucket.updatedBy = 'Simple Core Dashboard';
+      addSyncLog('budget-tracker', 'Simple Core Dashboard', 'Updated budget & savings settings', bucket.items.length);
+      saveDatabase(false);
+      sendJson(res, 200, { ok: true, settings: bucket.settings, settingsUpdatedAt: bucket.settingsUpdatedAt });
+      return;
+    }
+
     // 7. Device Management (Remove a device from registry)
     if (pathname.startsWith('/api/v1/devices/') && req.method === 'DELETE') {
       const deviceId = decodeURIComponent(pathname.slice('/api/v1/devices/'.length));
@@ -1061,10 +1236,14 @@ async function handleRequest(req, res) {
         return;
       }
 
-      // Check if it's a Simple Shopping List export JSON ({ items: [...] } or [...])
+      // Check if it's a Simple Shopping List or Simple Budget Tracker export JSON ({ items: [...] } or [...])
       const rawItems = Array.isArray(body) ? body : (Array.isArray(body.items) ? body.items : null);
       if (rawItems) {
-        const targetApp = body.appId || 'shopping-list';
+        const isBudgetBackup =
+          body.appId === 'budget-tracker' ||
+          body.app === 'Simple Budget Tracker' ||
+          (rawItems.length > 0 && typeof rawItems[0].amount !== 'undefined' && typeof rawItems[0].category === 'string');
+        const targetApp = body.appId || (isBudgetBackup ? 'budget-tracker' : 'shopping-list');
         const result = performSmartMerge(targetApp, {
           items: rawItems,
           deletedMap: body.deletedMap || {},

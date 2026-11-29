@@ -283,6 +283,31 @@ def sanitize_item(raw_item: dict, app_id: str):
         )
         return out
 
+    if app_id == "budget-tracker":
+        entry_type = "income" if raw_item.get("type") == "income" else "expense"
+        try:
+            amt = float(str(raw_item.get("amount", 0)).replace(",", "."))
+            if amt < 0:
+                amt = 0.0
+        except Exception:
+            amt = 0.0
+        amt = round(amt, 2)
+        cat = str(raw_item.get("category") or ("salary" if entry_type == "income" else "other")).strip()
+        dt = datetime.fromtimestamp(created_at / 1000.0)
+        default_mk = f"{dt.year:04d}-{dt.month:02d}"
+        mk = raw_item.get("monthKey")
+        if not (isinstance(mk, str) and re.match(r"^\d{4}-\d{2}$", mk)):
+            mk = default_mk
+        return {
+            "id": item_id,
+            "type": entry_type,
+            "amount": amt,
+            "category": cat,
+            "createdAt": created_at,
+            "updatedAt": updated_at,
+            "monthKey": mk,
+        }
+
     out = dict(raw_item)
     out.update({"id": item_id, "createdAt": created_at, "updatedAt": updated_at})
     return out
@@ -858,6 +883,145 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "Unknown action"})
             return
 
+        # 5b. Budget Tracker Granular CRUD & Settings Endpoints
+        if pathname == "/api/v1/budget-tracker/data" and method == "GET":
+            bucket = ensure_app_bucket("budget-tracker")
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "items": bucket["items"],
+                    "deletedMap": bucket["deletedMap"],
+                    "settings": bucket.get("settings") or {},
+                    "settingsUpdatedAt": bucket.get("settingsUpdatedAt") or 0,
+                    "lastSyncedAt": bucket.get("lastSyncedAt") or 0,
+                    "updatedBy": bucket.get("updatedBy") or "",
+                },
+            )
+            return
+
+        if pathname == "/api/v1/budget-tracker/items":
+            bucket = ensure_app_bucket("budget-tracker")
+            if method == "GET":
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "items": bucket["items"],
+                        "deletedMap": bucket["deletedMap"],
+                        "settings": bucket.get("settings") or {},
+                        "lastSyncedAt": bucket.get("lastSyncedAt") or 0,
+                    },
+                )
+                return
+            if method == "POST":
+                try:
+                    amt = float(str(body.get("amount", 0)).replace(",", "."))
+                except Exception:
+                    amt = 0.0
+                if amt <= 0:
+                    self._send_json(400, {"ok": False, "error": "Valid positive amount is required"})
+                    return
+                now = now_ms()
+                ts = int(body.get("createdAt") or now)
+                dt = datetime.fromtimestamp(ts / 1000.0)
+                entry_type = "income" if body.get("type") == "income" else "expense"
+                cat = str(body.get("category") or ("salary" if entry_type == "income" else "other")).strip()
+                mk = body.get("monthKey")
+                if not (isinstance(mk, str) and re.match(r"^\d{4}-\d{2}$", mk)):
+                    mk = f"{dt.year:04d}-{dt.month:02d}"
+                new_item = {
+                    "id": body.get("id") or f"exp_{now}_{rand_suffix(4)}",
+                    "type": entry_type,
+                    "amount": round(amt, 2),
+                    "category": cat,
+                    "createdAt": ts,
+                    "updatedAt": now,
+                    "monthKey": mk,
+                }
+                bucket["items"].insert(0, new_item)
+                bucket["items"].sort(key=lambda x: int(x.get("createdAt") or 0), reverse=True)
+                bucket["lastSyncedAt"] = now
+                bucket["updatedBy"] = body.get("deviceName") or "Simple Core Dashboard"
+                add_sync_log("budget-tracker", bucket["updatedBy"], f"Added {entry_type} ({cat}: {new_item['amount']})", len(bucket["items"]))
+                save_database(False)
+                self._send_json(201, {"ok": True, "item": new_item, "items": bucket["items"]})
+                return
+
+        if pathname.startswith("/api/v1/budget-tracker/items/"):
+            item_id = unquote(pathname[len("/api/v1/budget-tracker/items/") :])
+            bucket = ensure_app_bucket("budget-tracker")
+            now = now_ms()
+            if method in ("PATCH", "PUT"):
+                item = next((i for i in bucket["items"] if i.get("id") == item_id), None)
+                if not item:
+                    self._send_json(404, {"ok": False, "error": "Budget entry not found"})
+                    return
+                if body.get("type") in ("income", "expense"):
+                    item["type"] = body["type"]
+                if isinstance(body.get("category"), str) and body["category"].strip():
+                    item["category"] = body["category"].strip()
+                if "amount" in body:
+                    try:
+                        amt = float(str(body["amount"]).replace(",", "."))
+                        if amt > 0:
+                            item["amount"] = round(amt, 2)
+                    except Exception:
+                        pass
+                if isinstance(body.get("createdAt"), (int, float)) and body["createdAt"] > 0:
+                    item["createdAt"] = int(body["createdAt"])
+                    dt = datetime.fromtimestamp(item["createdAt"] / 1000.0)
+                    item["monthKey"] = f"{dt.year:04d}-{dt.month:02d}"
+                item["updatedAt"] = now
+                bucket["lastSyncedAt"] = now
+                bucket["updatedBy"] = body.get("deviceName") or "Simple Core Dashboard"
+                add_sync_log("budget-tracker", bucket["updatedBy"], f"Updated {item['category']} ({item['amount']})", len(bucket["items"]))
+                save_database(False)
+                self._send_json(200, {"ok": True, "item": item, "items": bucket["items"]})
+                return
+            if method == "DELETE":
+                idx = next((idx for idx, i in enumerate(bucket["items"]) if i.get("id") == item_id), -1)
+                removed = bucket["items"].pop(idx) if idx != -1 else None
+                bucket["deletedMap"][item_id] = now
+                bucket["lastSyncedAt"] = now
+                bucket["updatedBy"] = body.get("deviceName") or "Simple Core Dashboard"
+                desc = f"{removed['category']} ({removed['amount']})" if removed else item_id
+                add_sync_log("budget-tracker", bucket["updatedBy"], f"Deleted {desc}", len(bucket["items"]))
+                save_database(False)
+                self._send_json(200, {"ok": True, "deletedId": item_id, "items": bucket["items"], "deletedMap": bucket["deletedMap"]})
+                return
+
+        if pathname == "/api/v1/budget-tracker/settings" and method == "POST":
+            bucket = ensure_app_bucket("budget-tracker")
+            now = now_ms()
+            if not isinstance(bucket.get("settings"), dict):
+                bucket["settings"] = {}
+            if "monthlyBudget" in body:
+                try:
+                    b = float(body["monthlyBudget"])
+                    if b >= 0:
+                        bucket["settings"]["monthlyBudget"] = round(b, 2)
+                except Exception:
+                    pass
+            if "currentSavings" in body:
+                try:
+                    bucket["settings"]["currentSavings"] = round(float(body["currentSavings"]), 2)
+                except Exception:
+                    pass
+            if isinstance(body.get("currency"), str) and body["currency"].strip():
+                bucket["settings"]["currency"] = body["currency"].strip()
+            if isinstance(body.get("monthlyBudgetsByMonth"), dict):
+                existing = bucket["settings"].get("monthlyBudgetsByMonth") or {}
+                existing.update(body["monthlyBudgetsByMonth"])
+                bucket["settings"]["monthlyBudgetsByMonth"] = existing
+            bucket["settingsUpdatedAt"] = now
+            bucket["lastSyncedAt"] = now
+            bucket["updatedBy"] = "Simple Core Dashboard"
+            add_sync_log("budget-tracker", "Simple Core Dashboard", "Updated budget & savings settings", len(bucket["items"]))
+            save_database(False)
+            self._send_json(200, {"ok": True, "settings": bucket["settings"], "settingsUpdatedAt": bucket["settingsUpdatedAt"]})
+            return
+
         # 6. Device Removal
         if pathname.startswith("/api/v1/devices/") and method == "DELETE":
             dev_id = unquote(pathname[len("/api/v1/devices/") :])
@@ -912,7 +1076,11 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
 
             raw_items = body if isinstance(body, list) else (body.get("items") if isinstance(body, dict) else None)
             if isinstance(raw_items, list):
-                target_app = (body.get("appId") if isinstance(body, dict) else None) or "shopping-list"
+                is_budget = (
+                    (isinstance(body, dict) and (body.get("appId") == "budget-tracker" or body.get("app") == "Simple Budget Tracker"))
+                    or (len(raw_items) > 0 and isinstance(raw_items[0], dict) and "amount" in raw_items[0] and "category" in raw_items[0])
+                )
+                target_app = (body.get("appId") if isinstance(body, dict) else None) or ("budget-tracker" if is_budget else "shopping-list")
                 res_data = perform_smart_merge(
                     target_app,
                     {
