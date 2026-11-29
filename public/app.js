@@ -369,13 +369,10 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
     localStorage.setItem(STORAGE_KEYS.QR_HOST, hostUrl);
     renderConnectionDetails();
 
-    const qrPayload = JSON.stringify({
-      type: 'simple-core-pair',
-      v: 1,
-      url: hostUrl,
-      key: syncKey,
-      name: (serverInfo && serverInfo.serverName) || 'Simple Core'
-    });
+    const serverName = (serverInfo && serverInfo.serverName) || 'Simple Core';
+    // Use HTTP /pair URL with hash fragment so 100% of phone cameras open it cleanly
+    // (and /pair automatically launches simpleshoppinglist://pair?... to pre-fill the app!)
+    const qrPayload = `${hostUrl}/pair#url=${encodeURIComponent(hostUrl)}&key=${encodeURIComponent(syncKey)}&name=${encodeURIComponent(serverName)}`;
 
     el('modal-sync-key-display').textContent = syncKey;
     el('modal-endpoint-display').textContent = `${hostUrl}/api/v1/sync/shopping-list`;

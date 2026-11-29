@@ -15,6 +15,7 @@
 services:
   simple-core:
     image: ghcr.io/bolaykim/simple-core:latest
+    pull_policy: always
     container_name: simple-core
     hostname: simple-core
     restart: unless-stopped

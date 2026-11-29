@@ -943,7 +943,7 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
             return
 
         # Serve static files from public/
-        rel_path = "index.html" if pathname == "/" else pathname.lstrip("/")
+        rel_path = "index.html" if pathname == "/" else ("pair.html" if pathname == "/pair" else pathname.lstrip("/"))
         full_path = os.path.normpath(os.path.join(PUBLIC_DIR, rel_path))
         if not full_path.startswith(PUBLIC_DIR) or not os.path.isfile(full_path):
             full_path = os.path.join(PUBLIC_DIR, "index.html")

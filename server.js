@@ -623,7 +623,7 @@ const MIME_TYPES = {
 };
 
 function serveStaticFile(req, res, pathname) {
-  let safePath = pathname === '/' ? '/index.html' : pathname;
+  let safePath = pathname === '/' ? '/index.html' : (pathname === '/pair' ? '/pair.html' : pathname);
   safePath = path.normalize(safePath).replace(/^(\.\.[\/\\])+/, '');
   const fullPath = path.join(PUBLIC_DIR, safePath);
 
