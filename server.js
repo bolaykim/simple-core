@@ -301,12 +301,13 @@ function sanitizeItem(rawItem, appId) {
       : parseFloat(String(rawItem.amount || '0').replace(/,/g, '.').replace(/[^0-9.-]/g, ''));
     const amount = Number.isFinite(rawAmt) && rawAmt >= 0 ? Math.round(rawAmt * 100) / 100 : 0;
     const category = String(rawItem.category || (type === 'income' ? 'salary' : 'other')).trim();
+    const description = typeof rawItem.description === 'string' ? rawItem.description.trim().slice(0, 200) : '';
     const d = new Date(createdAt);
     const defaultMonthKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
     const monthKey = (typeof rawItem.monthKey === 'string' && /^\d{4}-\d{2}$/.test(rawItem.monthKey))
       ? rawItem.monthKey
       : defaultMonthKey;
-    return {
+    const sanitized = {
       id,
       type,
       amount,
@@ -315,6 +316,10 @@ function sanitizeItem(rawItem, appId) {
       updatedAt,
       monthKey
     };
+    if (description) {
+      sanitized.description = description;
+    }
+    return sanitized;
   }
 
   // Generic item preservation
@@ -1061,6 +1066,7 @@ async function handleRequest(req, res) {
         const d = new Date(ts);
         const type = body.type === 'income' ? 'income' : 'expense';
         const category = String(body.category || (type === 'income' ? 'salary' : 'other')).trim();
+        const description = typeof body.description === 'string' ? body.description.trim().slice(0, 200) : '';
         const monthKey = (typeof body.monthKey === 'string' && /^\d{4}-\d{2}$/.test(body.monthKey))
           ? body.monthKey
           : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -1074,6 +1080,9 @@ async function handleRequest(req, res) {
           updatedAt: now,
           monthKey
         };
+        if (description) {
+          newItem.description = description;
+        }
         bucket.items.unshift(newItem);
         bucket.items.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
         bucket.lastSyncedAt = now;
@@ -1102,6 +1111,14 @@ async function handleRequest(req, res) {
         }
         if (typeof body.category === 'string' && body.category.trim()) {
           item.category = body.category.trim();
+        }
+        if (typeof body.description === 'string') {
+          const desc = body.description.trim().slice(0, 200);
+          if (desc) {
+            item.description = desc;
+          } else {
+            delete item.description;
+          }
         }
         if (typeof body.amount !== 'undefined') {
           const amt = parseFloat(String(body.amount).replace(/,/g, '.'));

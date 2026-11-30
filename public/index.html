@@ -399,7 +399,7 @@
               <option value="all">All Categories</option>
             </select>
 
-            <input type="search" id="budget-search-input" class="budget-search" placeholder="Search category or amount..." autocomplete="off" />
+            <input type="search" id="budget-search-input" class="budget-search" placeholder="Search category, description, or amount..." autocomplete="off" />
           </div>
         </div>
 
@@ -494,6 +494,17 @@
           </div>
         </div>
 
+        <!-- Insights Row 3: Top Merchants & Purchase Places Report -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>🏪 Top Merchants &amp; Purchase Places</h3>
+              <p class="card-subtitle" id="budget-merchants-subtitle">Where your money goes most — ranked by total spend &amp; visit frequency</p>
+            </div>
+          </div>
+          <div id="budget-merchants-report" class="mini-stats-table"></div>
+        </div>
+
         <!-- Full Filterable Ledger Table -->
         <div class="card">
           <div class="card-header">
@@ -508,6 +519,7 @@
                 <tr>
                   <th>Date</th>
                   <th>Category</th>
+                  <th>Description / Where</th>
                   <th>Type</th>
                   <th class="num-col">Amount</th>
                   <th class="actions-col">Actions</th>
@@ -694,6 +706,10 @@
         <div class="form-group">
           <label for="budget-entry-amount">Amount</label>
           <input type="number" step="0.01" min="0.01" id="budget-entry-amount" placeholder="0.00" required />
+        </div>
+        <div class="form-group">
+          <label for="budget-entry-description">Description / Where (optional)</label>
+          <input type="text" id="budget-entry-description" maxlength="200" placeholder="e.g. Starbucks, Lidl, Amazon..." />
         </div>
         <div class="form-group">
           <label for="budget-entry-date">Date</label>

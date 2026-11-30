@@ -293,12 +293,14 @@ def sanitize_item(raw_item: dict, app_id: str):
             amt = 0.0
         amt = round(amt, 2)
         cat = str(raw_item.get("category") or ("salary" if entry_type == "income" else "other")).strip()
+        desc = raw_item.get("description")
+        description = desc.strip()[:200] if isinstance(desc, str) else ""
         dt = datetime.fromtimestamp(created_at / 1000.0)
         default_mk = f"{dt.year:04d}-{dt.month:02d}"
         mk = raw_item.get("monthKey")
         if not (isinstance(mk, str) and re.match(r"^\d{4}-\d{2}$", mk)):
             mk = default_mk
-        return {
+        sanitized = {
             "id": item_id,
             "type": entry_type,
             "amount": amt,
@@ -307,6 +309,9 @@ def sanitize_item(raw_item: dict, app_id: str):
             "updatedAt": updated_at,
             "monthKey": mk,
         }
+        if description:
+            sanitized["description"] = description
+        return sanitized
 
     out = dict(raw_item)
     out.update({"id": item_id, "createdAt": created_at, "updatedAt": updated_at})
@@ -927,6 +932,8 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
                 dt = datetime.fromtimestamp(ts / 1000.0)
                 entry_type = "income" if body.get("type") == "income" else "expense"
                 cat = str(body.get("category") or ("salary" if entry_type == "income" else "other")).strip()
+                desc_raw = body.get("description")
+                description = desc_raw.strip()[:200] if isinstance(desc_raw, str) else ""
                 mk = body.get("monthKey")
                 if not (isinstance(mk, str) and re.match(r"^\d{4}-\d{2}$", mk)):
                     mk = f"{dt.year:04d}-{dt.month:02d}"
@@ -939,6 +946,8 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
                     "updatedAt": now,
                     "monthKey": mk,
                 }
+                if description:
+                    new_item["description"] = description
                 bucket["items"].insert(0, new_item)
                 bucket["items"].sort(key=lambda x: int(x.get("createdAt") or 0), reverse=True)
                 bucket["lastSyncedAt"] = now
@@ -961,6 +970,12 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
                     item["type"] = body["type"]
                 if isinstance(body.get("category"), str) and body["category"].strip():
                     item["category"] = body["category"].strip()
+                if isinstance(body.get("description"), str):
+                    desc = body["description"].strip()[:200]
+                    if desc:
+                        item["description"] = desc
+                    else:
+                        item.pop("description", None)
                 if "amount" in body:
                     try:
                         amt = float(str(body["amount"]).replace(",", "."))

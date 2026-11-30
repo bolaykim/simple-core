@@ -186,7 +186,9 @@
       if (filterCategory !== 'all' && i.category !== filterCategory) return false;
       if (q) {
         const cat = getCatInfo(i.category, i.type);
+        const descMatch = (i.description || '').toLowerCase().includes(q);
         const match = cat.label.toLowerCase().includes(q) ||
+          descMatch ||
           String(i.amount).includes(q) ||
           formatMoney(i.amount).toLowerCase().includes(q);
         if (!match) return false;
@@ -208,6 +210,7 @@
     renderCategoryDonut(scopeItems);
     renderWeekdayChart(scopeItems);
     renderCategoryEfficiency(scopeItems);
+    renderMerchantReport(scopeItems);
     renderLedger(filteredItems);
   }
 
@@ -411,6 +414,29 @@
       });
     }
 
+    // 4. Top Merchant / Purchase Place insight
+    const merchantAgg = {};
+    expenses.forEach(e => {
+      const desc = typeof e.description === 'string' ? e.description.trim() : '';
+      if (!desc) return;
+      const key = desc.toLowerCase();
+      if (!merchantAgg[key]) {
+        merchantAgg[key] = { label: desc, total: 0, count: 0 };
+      }
+      merchantAgg[key].total += Number(e.amount) || 0;
+      merchantAgg[key].count += 1;
+    });
+    const merchantList = Object.values(merchantAgg);
+    if (merchantList.length > 0) {
+      const byFreq = [...merchantList].sort((a, b) => b.count - a.count || b.total - a.total)[0];
+      insights.push({
+        type: '',
+        icon: '🏪',
+        title: `Most Frequent: ${byFreq.label} (${byFreq.count}×)`,
+        text: `You spent ${formatMoney(byFreq.total)} across ${byFreq.count} purchase${byFreq.count === 1 ? '' : 's'} at ${byFreq.label}.`
+      });
+    }
+
     strip.innerHTML = insights.map(ins => `
       <div class="insight-callout ${ins.type}">
         <span class="insight-callout-icon">${ins.icon}</span>
@@ -605,6 +631,76 @@
     `;
   }
 
+  function renderMerchantReport(scopeItems) {
+    const container = el('budget-merchants-report');
+    const sub = el('budget-merchants-subtitle');
+    if (!container) return;
+
+    const expenses = scopeItems.filter(i => i.type !== 'income');
+    const withDesc = expenses.filter(i => typeof i.description === 'string' && i.description.trim().length > 0);
+
+    if (sub) {
+      sub.textContent = `${withDesc.length} of ${expenses.length} expenses include merchant/place details • Click any place to filter ledger`;
+    }
+
+    if (withDesc.length === 0) {
+      container.innerHTML = '<div class="empty-state">No merchant or purchase descriptions recorded for this period yet. Add descriptions or enable Payment Auto-Capture on Android.</div>';
+      return;
+    }
+
+    const groups = {};
+    withDesc.forEach(e => {
+      const raw = e.description.trim();
+      const key = raw.toLowerCase();
+      if (!groups[key]) {
+        groups[key] = { label: raw, total: 0, count: 0, catCounts: {} };
+      }
+      const amt = Number(e.amount) || 0;
+      groups[key].total += amt;
+      groups[key].count += 1;
+      const cid = e.category || 'other';
+      groups[key].catCounts[cid] = (groups[key].catCounts[cid] || 0) + 1;
+    });
+
+    const totalDescribedSpend = withDesc.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const ranked = Object.values(groups)
+      .sort((a, b) => b.total - a.total || b.count - a.count)
+      .slice(0, 15);
+
+    container.innerHTML = `
+      <table class="mini-table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Place / Merchant</th>
+            <th>Category</th>
+            <th class="num-col">Visits</th>
+            <th class="num-col">Avg Ticket</th>
+            <th class="num-col">Total Spend</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${ranked.map((m, idx) => {
+            const topCatId = Object.entries(m.catCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'other';
+            const cat = getCatInfo(topCatId, 'expense');
+            const avg = m.count > 0 ? m.total / m.count : 0;
+            const share = totalDescribedSpend > 0 ? Math.round((m.total / totalDescribedSpend) * 100) : 0;
+            return `
+              <tr class="merchant-report-row" data-merchant="${escapeHtml(m.label)}" style="cursor:pointer;" title="Filter ledger by ${escapeHtml(m.label)}">
+                <td><strong>${idx + 1}</strong></td>
+                <td><strong>${escapeHtml(m.label)}</strong></td>
+                <td>${cat.emoji} ${escapeHtml(cat.label)}</td>
+                <td class="num-col">${m.count}×</td>
+                <td class="num-col">${escapeHtml(formatMoney(avg))}</td>
+                <td class="num-col"><strong>${escapeHtml(formatMoney(m.total))}</strong> <span style="color:var(--text-muted); font-size:0.78rem;">(${share}%)</span></td>
+              </tr>
+            `;
+          }).join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
   function renderLedger(filteredItems) {
     const tbody = el('budget-ledger-tbody');
     const sub = el('budget-ledger-subtitle');
@@ -615,7 +711,7 @@
     }
 
     if (filteredItems.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:26px; color:var(--text-muted);">No matching transactions for this period.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:26px; color:var(--text-muted);">No matching transactions for this period.</td></tr>`;
       return;
     }
 
@@ -624,10 +720,14 @@
       const cat = getCatInfo(item.category, item.type);
       const dateStr = new Date(item.createdAt || Date.now()).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
       const amtStr = isInc ? `+${formatMoney(item.amount)}` : formatMoney(item.amount);
+      const desc = typeof item.description === 'string' && item.description.trim()
+        ? escapeHtml(item.description.trim())
+        : '<span style="color:var(--text-muted);">—</span>';
       return `
         <tr data-id="${escapeHtml(item.id)}">
           <td>${escapeHtml(dateStr)}</td>
           <td>${cat.emoji} <strong>${escapeHtml(cat.label)}</strong></td>
+          <td>${desc}</td>
           <td><span class="type-pill ${isInc ? 'income' : 'expense'}">${isInc ? 'Income' : 'Expense'}</span></td>
           <td class="num-col ${isInc ? 'amt-income' : 'amt-expense'}">${escapeHtml(amtStr)}</td>
           <td class="actions-col">
@@ -645,13 +745,14 @@
       showToastRef('No entries to export');
       return;
     }
-    const header = ['Date', 'Month', 'Type', 'Category', 'Amount', 'Currency'];
+    const header = ['Date', 'Month', 'Type', 'Category', 'Description', 'Amount', 'Currency'];
     const csvLines = [
       header.join(','),
       ...rows.map(r => {
         const d = new Date(r.createdAt || Date.now()).toISOString().slice(0, 10);
         const cat = getCatInfo(r.category, r.type).label;
-        return [d, r.monthKey || d.slice(0, 7), r.type || 'expense', `"${cat.replace(/"/g, '""')}"`, Number(r.amount || 0).toFixed(2), `"${settings.currency || '$'}"`].join(',');
+        const desc = typeof r.description === 'string' ? r.description.trim() : '';
+        return [d, r.monthKey || d.slice(0, 7), r.type || 'expense', `"${cat.replace(/"/g, '""')}"`, `"${desc.replace(/"/g, '""')}"`, Number(r.amount || 0).toFixed(2), `"${settings.currency || '$'}"`].join(',');
       })
     ];
     const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8' });
@@ -671,6 +772,9 @@
     el('budget-entry-type').value = type;
     populateModalCategories(type, entry ? entry.category : (type === 'income' ? 'salary' : 'food'));
     el('budget-entry-amount').value = entry ? Number(entry.amount || 0).toFixed(2) : '';
+    if (el('budget-entry-description')) {
+      el('budget-entry-description').value = entry && entry.description ? entry.description : '';
+    }
     const d = new Date(entry ? (entry.createdAt || Date.now()) : Date.now());
     el('budget-entry-date').value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     el('budget-entry-modal').classList.remove('hidden');
@@ -713,6 +817,7 @@
       const type = el('budget-entry-type').value;
       const category = el('budget-entry-category').value;
       const amount = parseFloat(el('budget-entry-amount').value);
+      const description = el('budget-entry-description') ? el('budget-entry-description').value.trim() : '';
       const dateVal = el('budget-entry-date').value;
       const ts = dateVal ? new Date(dateVal + 'T12:00:00').getTime() : Date.now();
 
@@ -720,13 +825,13 @@
         if (editingEntryId) {
           await apiFetchRef(`/api/v1/budget-tracker/items/${encodeURIComponent(editingEntryId)}`, {
             method: 'PATCH',
-            body: JSON.stringify({ type, category, amount, createdAt: ts })
+            body: JSON.stringify({ type, category, amount, description, createdAt: ts })
           });
           showToastRef('Budget entry updated');
         } else {
           await apiFetchRef('/api/v1/budget-tracker/items', {
             method: 'POST',
-            body: JSON.stringify({ type, category, amount, createdAt: ts })
+            body: JSON.stringify({ type, category, amount, description, createdAt: ts })
           });
           showToastRef('Budget entry added');
         }
@@ -755,6 +860,18 @@
         showToastRef('Budget & savings settings saved');
       } catch (err) {
         showToastRef(err.message);
+      }
+    });
+
+    el('budget-merchants-report')?.addEventListener('click', (e) => {
+      const row = e.target.closest('.merchant-report-row');
+      if (!row) return;
+      const merchant = row.dataset.merchant || '';
+      const searchEl = el('budget-search-input');
+      if (searchEl) {
+        searchEl.value = merchant;
+        searchQuery = merchant;
+        renderAll();
       }
     });
 
