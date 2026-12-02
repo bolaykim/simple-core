@@ -24,6 +24,7 @@ import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
+from urllib.request import Request, urlopen
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("PORT", "3080"))
@@ -50,6 +51,46 @@ TOMBSTONE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000  # 30 days
 MAX_SYNC_LOGS = 100
 MAX_BACKUPS = 10
 SERVER_START_TIME = int(time.time() * 1000)
+FX_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000  # Daily automatic FX refresh
+FX_CHECK_INTERVAL_SEC = 60 * 60  # Check every hour if 24h elapsed
+fx_lock = threading.Lock()
+
+CURRENCY_SYMBOL_TO_CODE = {
+    "$": "USD", "US$": "USD", "USD": "USD",
+    "€": "EUR", "EUR": "EUR",
+    "£": "GBP", "GBP": "GBP",
+    "zł": "PLN", "PLN": "PLN",
+    "₺": "TRY", "TRY": "TRY",
+    "¥": "JPY", "JPY": "JPY", "CNY": "CNY",
+    "₹": "INR", "INR": "INR",
+    "CHF": "CHF",
+    "kr": "SEK", "SEK": "SEK", "NOK": "NOK", "DKK": "DKK",
+    "R$": "BRL", "BRL": "BRL",
+    "CA$": "CAD", "CAD": "CAD",
+    "A$": "AUD", "AUD": "AUD",
+}
+
+DEFAULT_FALLBACK_FX_RATES = {
+    "USD": 1.0,
+    "EUR": 0.92,
+    "GBP": 0.79,
+    "PLN": 3.98,
+    "TRY": 34.5,
+    "JPY": 152.0,
+    "CNY": 7.25,
+    "INR": 84.5,
+    "CHF": 0.88,
+    "SEK": 10.8,
+    "NOK": 11.0,
+    "DKK": 6.86,
+    "BRL": 5.8,
+    "CAD": 1.40,
+    "AUD": 1.54,
+}
+
+VALID_SAVINGS_TYPES = {
+    "cash", "bank", "savings", "etf", "stocks", "crypto", "gold", "deposit", "bonds", "other"
+}
 
 KNOWN_APPS = {
     "shopping-list": {
@@ -138,6 +179,15 @@ def create_initial_database() -> dict:
             },
         },
         "devices": {},
+        "fxRates": {
+            "base": "USD",
+            "rates": dict(DEFAULT_FALLBACK_FX_RATES),
+            "fetchedAt": 0,
+            "date": "",
+            "source": "fallback",
+            "isFallback": True,
+            "nextFetchAt": 0,
+        },
         "syncLogs": [
             {
                 "id": f"log_{now}",
@@ -217,6 +267,16 @@ def load_database():
                 },
             )
         parsed.setdefault("devices", {})
+        if not isinstance(parsed.get("fxRates"), dict) or not isinstance(parsed["fxRates"].get("rates"), dict):
+            parsed["fxRates"] = {
+                "base": "USD",
+                "rates": dict(DEFAULT_FALLBACK_FX_RATES),
+                "fetchedAt": 0,
+                "date": "",
+                "source": "fallback",
+                "isFallback": True,
+                "nextFetchAt": 0,
+            }
         if not isinstance(parsed.get("syncLogs"), list):
             parsed["syncLogs"] = []
         db = parsed
@@ -381,6 +441,13 @@ def perform_smart_merge(app_id: str, client_payload: dict, client_meta: dict) ->
         c_set_time = int(client_payload.get("settingsUpdatedAt") or now)
         if c_set_time >= int(bucket.get("settingsUpdatedAt") or 0):
             bucket["settings"] = {**(bucket.get("settings") or {}), **client_settings}
+            if app_id == "budget-tracker":
+                if isinstance(bucket["settings"].get("savingsAccounts"), list):
+                    bucket["settings"]["savingsAccounts"] = sanitize_savings_accounts(
+                        bucket["settings"]["savingsAccounts"],
+                        currency_to_code(bucket["settings"].get("currency") or "$"),
+                    )
+                    recalculate_base_savings(bucket["settings"], get_fx_rates_state())
             bucket["settingsUpdatedAt"] = c_set_time
 
     bucket["items"] = merged_items
@@ -416,7 +483,7 @@ def perform_smart_merge(app_id: str, client_payload: dict, client_meta: dict) ->
     save_database(False)
 
     completed_cnt = sum(1 for i in merged_items if i.get("completed"))
-    return {
+    result = {
         "ok": True,
         "appId": bucket["appId"],
         "items": bucket["items"],
@@ -432,6 +499,193 @@ def perform_smart_merge(app_id: str, client_payload: dict, client_meta: dict) ->
             "tombstonesCount": len(merged_deleted),
         },
     }
+    if app_id == "budget-tracker":
+        result["fxRates"] = get_fx_rates_state()
+    return result
+
+
+# --- FX Rate Engine & Base Savings Breakdown Helpers ---
+def currency_to_code(sym_or_code) -> str:
+    raw = str(sym_or_code or "$").strip()
+    if raw in CURRENCY_SYMBOL_TO_CODE:
+        return CURRENCY_SYMBOL_TO_CODE[raw]
+    upper = raw.upper()
+    if upper in CURRENCY_SYMBOL_TO_CODE:
+        return CURRENCY_SYMBOL_TO_CODE[upper]
+    if re.match(r"^[A-Z]{3}$", upper):
+        return upper
+    return "USD"
+
+
+def get_fx_rates_state() -> dict:
+    if not isinstance(db.get("fxRates"), dict) or not isinstance(db["fxRates"].get("rates"), dict):
+        db["fxRates"] = {
+            "base": "USD",
+            "rates": dict(DEFAULT_FALLBACK_FX_RATES),
+            "fetchedAt": 0,
+            "date": "",
+            "source": "fallback",
+            "isFallback": True,
+            "nextFetchAt": 0,
+        }
+    return db["fxRates"]
+
+
+def convert_currency_amount(amount, from_currency, to_currency, fx_state) -> float:
+    try:
+        val = float(amount)
+    except Exception:
+        return 0.0
+    from_code = currency_to_code(from_currency)
+    to_code = currency_to_code(to_currency)
+    if from_code == to_code:
+        return val
+    rates = (fx_state or {}).get("rates") or DEFAULT_FALLBACK_FX_RATES
+    try:
+        from_rate = float(rates.get(from_code, 0))
+        to_rate = float(rates.get(to_code, 0))
+    except Exception:
+        return val
+    if from_rate <= 0 or to_rate <= 0:
+        return val
+    return val * (to_rate / from_rate)
+
+
+def sanitize_savings_accounts(raw_accounts, default_currency_code: str = "USD") -> list:
+    if not isinstance(raw_accounts, list):
+        return []
+    now = now_ms()
+    seen = set()
+    result = []
+    for raw in raw_accounts:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name") or "").strip()[:80]
+        if not name:
+            continue
+        try:
+            amount = float(str(raw.get("amount", 0)).replace(",", "."))
+        except Exception:
+            continue
+        type_raw = str(raw.get("type") or "cash").strip().lower()
+        acc_type = type_raw if type_raw in VALID_SAVINGS_TYPES else "other"
+        currency = currency_to_code(raw.get("currency") or default_currency_code)
+        note = str(raw.get("note") or "").strip()[:140]
+        acc_id = str(raw.get("id") or "").strip()[:64] or f"sav_{now}_{rand_suffix()}"
+        if acc_id in seen:
+            acc_id = f"{acc_id}_{len(result)}"
+        seen.add(acc_id)
+        try:
+            updated_at = int(raw.get("updatedAt") or now)
+        except Exception:
+            updated_at = now
+        result.append(
+            {
+                "id": acc_id,
+                "name": name,
+                "type": acc_type,
+                "amount": round(amount, 2),
+                "currency": currency,
+                "note": note,
+                "updatedAt": updated_at,
+            }
+        )
+    return result
+
+
+def recalculate_base_savings(bucket_settings: dict, fx_state: dict) -> bool:
+    if not isinstance(bucket_settings, dict):
+        return False
+    accounts = bucket_settings.get("savingsAccounts")
+    if not isinstance(accounts, list) or len(accounts) == 0:
+        return False
+    base_code = currency_to_code(bucket_settings.get("currency") or "$")
+    total = 0.0
+    for acc in accounts:
+        total += convert_currency_amount(acc.get("amount", 0), acc.get("currency", base_code), base_code, fx_state)
+    rounded = round(total, 2)
+    changed = bucket_settings.get("currentSavings") != rounded
+    bucket_settings["currentSavings"] = rounded
+    return changed
+
+
+def fetch_daily_fx_rates(force: bool = False) -> dict:
+    with fx_lock:
+        current = get_fx_rates_state()
+        now = now_ms()
+        if (
+            not force
+            and current.get("fetchedAt")
+            and not current.get("isFallback")
+            and (now - int(current.get("fetchedAt", 0)) < FX_REFRESH_INTERVAL_MS)
+        ):
+            return current
+
+        providers = [
+            ("open.er-api.com", "https://open.er-api.com/v6/latest/USD"),
+            ("frankfurter.app", "https://api.frankfurter.app/latest?from=USD"),
+        ]
+        for name, url in providers:
+            try:
+                req = Request(
+                    url,
+                    headers={
+                        "User-Agent": "SimpleCore/1.2 (+https://github.com/bolaykim/simple-core)",
+                        "Accept": "application/json",
+                    },
+                )
+                with urlopen(req, timeout=10) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                raw_rates = data.get("rates") if isinstance(data, dict) else None
+                if isinstance(raw_rates, dict) and len(raw_rates) > 5:
+                    ts = now_ms()
+                    merged_rates = dict(DEFAULT_FALLBACK_FX_RATES)
+                    for k, v in raw_rates.items():
+                        try:
+                            merged_rates[str(k).upper()] = float(v)
+                        except Exception:
+                            pass
+                    merged_rates["USD"] = 1.0
+                    date_str = str(data.get("date") or datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+                    db["fxRates"] = {
+                        "base": "USD",
+                        "rates": merged_rates,
+                        "fetchedAt": ts,
+                        "date": date_str,
+                        "source": name,
+                        "isFallback": False,
+                        "nextFetchAt": ts + FX_REFRESH_INTERVAL_MS,
+                    }
+                    budget_bucket = ensure_app_bucket("budget-tracker")
+                    if isinstance(budget_bucket.get("settings"), dict):
+                        if recalculate_base_savings(budget_bucket["settings"], db["fxRates"]):
+                            budget_bucket["settingsUpdatedAt"] = ts
+                            budget_bucket["lastSyncedAt"] = ts
+                            add_sync_log(
+                                "budget-tracker",
+                                "FX Rate Engine",
+                                f"Recalculated Base Savings ({budget_bucket['settings'].get('currency', '$')}{budget_bucket['settings'].get('currentSavings', 0)}) using daily FX rates",
+                                len(budget_bucket.get("items", [])),
+                            )
+                    save_database(False)
+                    print(f"[Simple Core] Daily FX rates updated from {name} ({len(merged_rates)} currencies, date: {date_str})")
+                    return db["fxRates"]
+            except Exception as exc:
+                print(f"[Simple Core] FX provider {name} failed: {exc}")
+        return get_fx_rates_state()
+
+
+def start_fx_rate_scheduler():
+    def _loop():
+        while True:
+            try:
+                fetch_daily_fx_rates(False)
+            except Exception as exc:
+                print(f"[Simple Core] Scheduled FX fetch error: {exc}")
+            time.sleep(FX_CHECK_INTERVAL_SEC)
+
+    t = threading.Thread(target=_loop, daemon=True)
+    t.start()
 
 
 def prune_auth_failures_unlocked():
@@ -611,7 +865,7 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "service": "Simple Core",
                     "series": "Simple Series",
-                    "version": "1.1.0",
+                    "version": "1.2.0",
                     "serverName": db["meta"]["serverName"],
                     "authRequired": bool(db["meta"].get("syncKey")),
                     "tlsEnabled": IS_TLS_ENABLED,
@@ -714,7 +968,7 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
                 {
                     "ok": True,
                     "serverName": db["meta"]["serverName"],
-                    "version": "1.1.0",
+                    "version": "1.2.0",
                     "uptimeSeconds": max(0, (now_ms() - SERVER_START_TIME) // 1000),
                     "totalSyncCount": db["meta"].get("totalSyncCount", 0),
                     "dataDir": DATA_DIR,
@@ -899,6 +1153,7 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
                     "deletedMap": bucket["deletedMap"],
                     "settings": bucket.get("settings") or {},
                     "settingsUpdatedAt": bucket.get("settingsUpdatedAt") or 0,
+                    "fxRates": get_fx_rates_state(),
                     "lastSyncedAt": bucket.get("lastSyncedAt") or 0,
                     "updatedBy": bucket.get("updatedBy") or "",
                 },
@@ -1018,13 +1273,20 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
                         bucket["settings"]["monthlyBudget"] = round(b, 2)
                 except Exception:
                     pass
-            if "currentSavings" in body:
+            if isinstance(body.get("currency"), str) and body["currency"].strip():
+                bucket["settings"]["currency"] = body["currency"].strip()
+            if isinstance(body.get("savingsAccounts"), list):
+                bucket["settings"]["savingsAccounts"] = sanitize_savings_accounts(
+                    body["savingsAccounts"],
+                    currency_to_code(bucket["settings"].get("currency") or "$"),
+                )
+            if isinstance(bucket["settings"].get("savingsAccounts"), list) and len(bucket["settings"]["savingsAccounts"]) > 0:
+                recalculate_base_savings(bucket["settings"], get_fx_rates_state())
+            elif "currentSavings" in body:
                 try:
                     bucket["settings"]["currentSavings"] = round(float(body["currentSavings"]), 2)
                 except Exception:
                     pass
-            if isinstance(body.get("currency"), str) and body["currency"].strip():
-                bucket["settings"]["currency"] = body["currency"].strip()
             if isinstance(body.get("monthlyBudgetsByMonth"), dict):
                 existing = bucket["settings"].get("monthlyBudgetsByMonth") or {}
                 existing.update(body["monthlyBudgetsByMonth"])
@@ -1034,7 +1296,33 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
             bucket["updatedBy"] = "Simple Core Dashboard"
             add_sync_log("budget-tracker", "Simple Core Dashboard", "Updated budget & savings settings", len(bucket["items"]))
             save_database(False)
-            self._send_json(200, {"ok": True, "settings": bucket["settings"], "settingsUpdatedAt": bucket["settingsUpdatedAt"]})
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "settings": bucket["settings"],
+                    "settingsUpdatedAt": bucket["settingsUpdatedAt"],
+                    "fxRates": get_fx_rates_state(),
+                },
+            )
+            return
+
+        # 5c. FX Rate Conversion Endpoints (Daily Automatic + On-Demand Refresh)
+        if pathname == "/api/v1/fx-rates" and method == "GET":
+            self._send_json(200, {"ok": True, "fxRates": get_fx_rates_state()})
+            return
+
+        if pathname == "/api/v1/fx-rates/refresh" and method == "POST":
+            fx = fetch_daily_fx_rates(True)
+            budget_bucket = ensure_app_bucket("budget-tracker")
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "fxRates": fx,
+                    "budgetSettings": budget_bucket.get("settings") or {},
+                },
+            )
             return
 
         # 6. Device Removal
@@ -1144,6 +1432,7 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     load_database()
+    start_fx_rate_scheduler()
     server = ThreadingHTTPServer((HOST, PORT), SimpleCoreHandler)
     if IS_TLS_ENABLED:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -1151,7 +1440,7 @@ if __name__ == "__main__":
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
     proto = "https" if IS_TLS_ENABLED else "http"
     print("==================================================================")
-    print(" 🟢 Simple Core (v1.1.0) — Hardened Self-Hosted Sync Hub is running!")
+    print(" 🟢 Simple Core (v1.2.0) — Hardened Self-Hosted Sync Hub is running!")
     print(f" 🌐 Web Dashboard : {proto}://localhost:{PORT}")
     print(f" 🔗 Sync Endpoint : {proto}://localhost:{PORT}/api/v1/sync/shopping-list")
     print(f" 🛡️ Security      : Brute-force lockout ({MAX_AUTH_FAILURES} tries -> {AUTH_LOCKOUT_MS // 60000}m block) + SHA-256 timing-safe auth")

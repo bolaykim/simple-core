@@ -1607,3 +1607,296 @@ body {
 .amt-expense {
   color: var(--text-primary);
 }
+
+/* ==========================================================================
+   CLEAN BUDGET ANALYTICS SUB-TABS & BASE SAVINGS BREAKDOWN
+   ========================================================================== */
+
+.budget-header-card {
+  margin-bottom: 18px;
+  padding-bottom: 12px;
+}
+
+.budget-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.budget-header-title h2 {
+  margin-bottom: 2px;
+}
+
+.budget-header-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.budget-more-wrap {
+  position: relative;
+}
+
+.budget-more-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  min-width: 185px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 40;
+}
+
+.more-menu-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 500;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition: background 0.14s ease;
+}
+
+.more-menu-item:hover {
+  background: var(--bg-subtle);
+}
+
+.budget-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  overflow-x: auto;
+}
+
+.budget-subtab {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.budget-subtab:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.budget-subtab.active {
+  background: var(--accent-light);
+  color: var(--accent-color);
+  border-color: var(--accent-border);
+}
+
+.subtab-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.budget-subtab.active .subtab-badge {
+  background: var(--accent-color);
+  color: #ffffff;
+}
+
+.budget-subpanel {
+  display: none;
+}
+
+.budget-subpanel.active {
+  display: block;
+}
+
+.budget-kpi-grid-4 {
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.kpi-clickable {
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.kpi-clickable:hover {
+  border-color: var(--accent-color);
+  transform: translateY(-1px);
+}
+
+.ledger-filters-row {
+  margin-bottom: 14px;
+  padding-top: 0;
+  border-top: none;
+}
+
+/* Base Savings Hero & Allocation */
+.savings-hero-card {
+  margin-bottom: 16px;
+}
+
+.savings-hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.savings-hero-total {
+  font-size: 2rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--accent-color);
+  font-variant-numeric: tabular-nums;
+  margin: 4px 0 4px;
+}
+
+.savings-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.fx-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-pill);
+  padding: 5px 10px 5px 12px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.fx-refresh-btn {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.9rem;
+  transition: all 0.15s ease;
+}
+
+.fx-refresh-btn:hover {
+  border-color: var(--accent-color);
+  color: var(--accent-color);
+}
+
+.fx-refresh-btn.spinning {
+  animation: fxSpin 0.8s linear infinite;
+}
+
+@keyframes fxSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.savings-allocation-wrap {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.savings-allocation-bar {
+  width: 100%;
+  height: 12px;
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  display: flex;
+  gap: 2px;
+  background: var(--bg-subtle);
+  margin-bottom: 10px;
+}
+
+.alloc-segment {
+  height: 100%;
+  transition: width 0.25s ease;
+}
+
+.savings-allocation-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.alloc-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.savings-type-pill {
+  display: inline-block;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+}
+
+.fx-rate-sub {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.savings-acc-note {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.form-row-two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.fx-conversion-preview {
+  color: var(--accent-color);
+  font-weight: 600;
+}

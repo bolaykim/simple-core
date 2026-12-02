@@ -45,6 +45,45 @@ const TOMBSTONE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const MAX_SYNC_LOGS = 100;
 const MAX_BACKUPS = 10;
 const SERVER_START_TIME = Date.now();
+const FX_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000; // Daily automatic FX refresh
+const FX_CHECK_INTERVAL_MS = 60 * 60 * 1000; // Check every hour if 24h elapsed
+
+const CURRENCY_SYMBOL_TO_CODE = {
+  '$': 'USD', 'US$': 'USD', 'USD': 'USD',
+  '€': 'EUR', 'EUR': 'EUR',
+  '£': 'GBP', 'GBP': 'GBP',
+  'zł': 'PLN', 'PLN': 'PLN',
+  '₺': 'TRY', 'TRY': 'TRY',
+  '¥': 'JPY', 'JPY': 'JPY', 'CNY': 'CNY',
+  '₹': 'INR', 'INR': 'INR',
+  'CHF': 'CHF',
+  'kr': 'SEK', 'SEK': 'SEK', 'NOK': 'NOK', 'DKK': 'DKK',
+  'R$': 'BRL', 'BRL': 'BRL',
+  'CA$': 'CAD', 'CAD': 'CAD',
+  'A$': 'AUD', 'AUD': 'AUD'
+};
+
+const DEFAULT_FALLBACK_FX_RATES = {
+  USD: 1,
+  EUR: 0.92,
+  GBP: 0.79,
+  PLN: 3.98,
+  TRY: 34.5,
+  JPY: 152.0,
+  CNY: 7.25,
+  INR: 84.5,
+  CHF: 0.88,
+  SEK: 10.8,
+  NOK: 11.0,
+  DKK: 6.86,
+  BRL: 5.8,
+  CAD: 1.40,
+  AUD: 1.54
+};
+
+const VALID_SAVINGS_TYPES = new Set([
+  'cash', 'bank', 'savings', 'etf', 'stocks', 'crypto', 'gold', 'deposit', 'bonds', 'other'
+]);
 
 // Known Simple Series App Registry
 const KNOWN_APPS = {
@@ -128,6 +167,15 @@ function createInitialDatabase() {
       }
     },
     devices: {},
+    fxRates: {
+      base: 'USD',
+      rates: { ...DEFAULT_FALLBACK_FX_RATES },
+      fetchedAt: 0,
+      date: '',
+      source: 'fallback',
+      isFallback: true,
+      nextFetchAt: 0
+    },
     syncLogs: [
       {
         id: 'log_' + now,
@@ -186,6 +234,17 @@ function loadDatabase() {
       };
     }
     if (!parsed.devices) parsed.devices = {};
+    if (!parsed.fxRates || typeof parsed.fxRates !== 'object' || !parsed.fxRates.rates) {
+      parsed.fxRates = {
+        base: 'USD',
+        rates: { ...DEFAULT_FALLBACK_FX_RATES },
+        fetchedAt: 0,
+        date: '',
+        source: 'fallback',
+        isFallback: true,
+        nextFetchAt: 0
+      };
+    }
     if (!Array.isArray(parsed.syncLogs)) parsed.syncLogs = [];
 
     db = parsed;
@@ -418,6 +477,15 @@ function performSmartMerge(appId, clientPayload, clientMeta = {}) {
     const clientSettingsTime = Number(clientPayload.settingsUpdatedAt) || now;
     if (clientSettingsTime >= (bucket.settingsUpdatedAt || 0)) {
       bucket.settings = { ...bucket.settings, ...clientPayload.settings };
+      if (appId === 'budget-tracker') {
+        if (Array.isArray(bucket.settings.savingsAccounts)) {
+          bucket.settings.savingsAccounts = sanitizeSavingsAccounts(
+            bucket.settings.savingsAccounts,
+            currencyToCode(bucket.settings.currency || '$')
+          );
+          recalculateBaseSavings(bucket.settings, getFxRatesState());
+        }
+      }
       bucket.settingsUpdatedAt = clientSettingsTime;
     }
   }
@@ -460,6 +528,7 @@ function performSmartMerge(appId, clientPayload, clientMeta = {}) {
     deletedMap: bucket.deletedMap,
     settings: bucket.settings,
     settingsUpdatedAt: bucket.settingsUpdatedAt,
+    fxRates: appId === 'budget-tracker' ? getFxRatesState() : undefined,
     lastSyncedAt: bucket.lastSyncedAt,
     serverName: db.meta.serverName,
     stats: {
@@ -469,6 +538,253 @@ function performSmartMerge(appId, clientPayload, clientMeta = {}) {
       tombstonesCount: Object.keys(bucket.deletedMap).length
     }
   };
+}
+
+// --- FX Rate Engine & Base Savings Breakdown Helpers ---
+function currencyToCode(symOrCode) {
+  const raw = String(symOrCode || '$').trim();
+  if (CURRENCY_SYMBOL_TO_CODE[raw]) return CURRENCY_SYMBOL_TO_CODE[raw];
+  const upper = raw.toUpperCase();
+  if (CURRENCY_SYMBOL_TO_CODE[upper]) return CURRENCY_SYMBOL_TO_CODE[upper];
+  if (/^[A-Z]{3}$/.test(upper)) return upper;
+  return 'USD';
+}
+
+function getFxRatesState() {
+  if (!db) {
+    return {
+      base: 'USD',
+      rates: { ...DEFAULT_FALLBACK_FX_RATES },
+      fetchedAt: 0,
+      date: '',
+      source: 'fallback',
+      isFallback: true,
+      nextFetchAt: 0
+    };
+  }
+  if (!db.fxRates || typeof db.fxRates !== 'object' || !db.fxRates.rates) {
+    db.fxRates = {
+      base: 'USD',
+      rates: { ...DEFAULT_FALLBACK_FX_RATES },
+      fetchedAt: 0,
+      date: '',
+      source: 'fallback',
+      isFallback: true,
+      nextFetchAt: 0
+    };
+  }
+  return db.fxRates;
+}
+
+function convertCurrencyAmount(amount, fromCurrency, toCurrency, fxState) {
+  const val = Number(amount);
+  if (!Number.isFinite(val)) return 0;
+  const fromCode = currencyToCode(fromCurrency);
+  const toCode = currencyToCode(toCurrency);
+  if (fromCode === toCode) return val;
+  const rates = (fxState && fxState.rates) || DEFAULT_FALLBACK_FX_RATES;
+  const fromRate = Number(rates[fromCode]);
+  const toRate = Number(rates[toCode]);
+  if (!Number.isFinite(fromRate) || fromRate <= 0 || !Number.isFinite(toRate) || toRate <= 0) {
+    return val;
+  }
+  return val * (toRate / fromRate);
+}
+
+function sanitizeSavingsAccounts(rawAccounts, defaultCurrencyCode = 'USD') {
+  if (!Array.isArray(rawAccounts)) return [];
+  const now = Date.now();
+  const seen = new Set();
+  const result = [];
+  for (const raw of rawAccounts) {
+    if (!raw || typeof raw !== 'object') continue;
+    const name = String(raw.name || '').trim().slice(0, 80);
+    if (!name) continue;
+    const amount = parseFloat(String(raw.amount ?? '0').replace(/,/g, '.'));
+    if (!Number.isFinite(amount)) continue;
+    const typeRaw = String(raw.type || 'cash').trim().toLowerCase();
+    const type = VALID_SAVINGS_TYPES.has(typeRaw) ? typeRaw : 'other';
+    const currency = currencyToCode(raw.currency || defaultCurrencyCode);
+    const note = typeof raw.note === 'string' ? raw.note.trim().slice(0, 140) : '';
+    let id = typeof raw.id === 'string' && raw.id.trim()
+      ? raw.id.trim().slice(0, 64)
+      : `sav_${now}_${Math.random().toString(36).slice(2, 7)}`;
+    if (seen.has(id)) {
+      id = `${id}_${result.length}`;
+    }
+    seen.add(id);
+    result.push({
+      id,
+      name,
+      type,
+      amount: Math.round(amount * 100) / 100,
+      currency,
+      note,
+      updatedAt: Number(raw.updatedAt) || now
+    });
+  }
+  return result;
+}
+
+function recalculateBaseSavings(bucketSettings, fxState) {
+  if (!bucketSettings || typeof bucketSettings !== 'object') return false;
+  if (!Array.isArray(bucketSettings.savingsAccounts) || bucketSettings.savingsAccounts.length === 0) {
+    return false;
+  }
+  const baseCode = currencyToCode(bucketSettings.currency || '$');
+  let total = 0;
+  for (const acc of bucketSettings.savingsAccounts) {
+    total += convertCurrencyAmount(acc.amount, acc.currency, baseCode, fxState);
+  }
+  const rounded = Math.round(total * 100) / 100;
+  const changed = Number(bucketSettings.currentSavings) !== rounded;
+  bucketSettings.currentSavings = rounded;
+  return changed;
+}
+
+function httpGetJson(urlStr, timeoutMs = 10000) {
+  return new Promise((resolve, reject) => {
+    try {
+      const parsed = new URL(urlStr);
+      const client = parsed.protocol === 'https:' ? https : http;
+      const req = client.get(
+        urlStr,
+        {
+          headers: {
+            'User-Agent': 'SimpleCore/1.2 (+https://github.com/bolaykim/simple-core)',
+            'Accept': 'application/json'
+          },
+          timeout: timeoutMs
+        },
+        (res) => {
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            res.resume();
+            return reject(new Error(`HTTP ${res.statusCode} from ${parsed.hostname}`));
+          }
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => {
+            try {
+              const json = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+              resolve(json);
+            } catch (e) {
+              reject(new Error(`Invalid JSON from ${parsed.hostname}`));
+            }
+          });
+        }
+      );
+      req.on('timeout', () => {
+        req.destroy(new Error(`Timeout fetching ${parsed.hostname}`));
+      });
+      req.on('error', reject);
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+let fxFetchInFlight = null;
+
+async function fetchDailyFxRates(force = false) {
+  if (fxFetchInFlight) return fxFetchInFlight;
+  const current = getFxRatesState();
+  const now = Date.now();
+  if (!force && current.fetchedAt && !current.isFallback && (now - current.fetchedAt < FX_REFRESH_INTERVAL_MS)) {
+    return current;
+  }
+
+  fxFetchInFlight = (async () => {
+    const providers = [
+      {
+        name: 'open.er-api.com',
+        url: 'https://open.er-api.com/v6/latest/USD',
+        parse: (data) => {
+          if (data && data.result === 'success' && data.rates && typeof data.rates === 'object') {
+            return {
+              rates: { USD: 1, ...data.rates },
+              date: new Date().toISOString().slice(0, 10)
+            };
+          }
+          return null;
+        }
+      },
+      {
+        name: 'frankfurter.app',
+        url: 'https://api.frankfurter.app/latest?from=USD',
+        parse: (data) => {
+          if (data && data.rates && typeof data.rates === 'object') {
+            return {
+              rates: { USD: 1, ...data.rates },
+              date: data.date || new Date().toISOString().slice(0, 10)
+            };
+          }
+          return null;
+        }
+      }
+    ];
+
+    for (const provider of providers) {
+      try {
+        const raw = await httpGetJson(provider.url, 10000);
+        const parsed = provider.parse(raw);
+        if (parsed && parsed.rates && Object.keys(parsed.rates).length > 5) {
+          const ts = Date.now();
+          const mergedRates = { ...DEFAULT_FALLBACK_FX_RATES, ...parsed.rates, USD: 1 };
+          db.fxRates = {
+            base: 'USD',
+            rates: mergedRates,
+            fetchedAt: ts,
+            date: parsed.date,
+            source: provider.name,
+            isFallback: false,
+            nextFetchAt: ts + FX_REFRESH_INTERVAL_MS
+          };
+
+          // Automatically recalculate foreign-currency Base Savings against chosen currency
+          const budgetBucket = ensureAppBucket('budget-tracker');
+          if (budgetBucket && budgetBucket.settings) {
+            const changed = recalculateBaseSavings(budgetBucket.settings, db.fxRates);
+            if (changed) {
+              budgetBucket.settingsUpdatedAt = ts;
+              budgetBucket.lastSyncedAt = ts;
+              addSyncLog(
+                'budget-tracker',
+                'FX Rate Engine',
+                `Recalculated Base Savings (${budgetBucket.settings.currency || '$'}${budgetBucket.settings.currentSavings}) using daily FX rates`,
+                budgetBucket.items.length
+              );
+            }
+          }
+
+          saveDatabase(false);
+          console.log(`[Simple Core] Daily FX rates updated from ${provider.name} (${Object.keys(mergedRates).length} currencies, date: ${parsed.date})`);
+          return db.fxRates;
+        }
+      } catch (err) {
+        console.warn(`[Simple Core] FX provider ${provider.name} failed:`, err.message);
+      }
+    }
+
+    return getFxRatesState();
+  })().finally(() => {
+    fxFetchInFlight = null;
+  });
+
+  return fxFetchInFlight;
+}
+
+function startFxRateScheduler() {
+  // Initial check shortly after boot (non-blocking)
+  fetchDailyFxRates(false).catch((err) => {
+    console.warn('[Simple Core] Initial FX fetch error:', err.message);
+  });
+  // Hourly check triggers fetch once every 24h
+  const timer = setInterval(() => {
+    fetchDailyFxRates(false).catch((err) => {
+      console.warn('[Simple Core] Scheduled FX fetch error:', err.message);
+    });
+  }, FX_CHECK_INTERVAL_MS);
+  if (typeof timer.unref === 'function') timer.unref();
 }
 
 // --- HTTP & Security Helpers ---
@@ -702,7 +1018,7 @@ async function handleRequest(req, res) {
       ok: true,
       service: 'Simple Core',
       series: 'Simple Series',
-      version: '1.1.0',
+      version: '1.2.0',
       serverName: db.meta.serverName,
       authRequired: Boolean(db.meta.syncKey),
       tlsEnabled: IS_TLS_ENABLED,
@@ -811,7 +1127,7 @@ async function handleRequest(req, res) {
       sendJson(res, 200, {
         ok: true,
         serverName: db.meta.serverName,
-        version: '1.1.0',
+        version: '1.2.0',
         uptimeSeconds: Math.floor((Date.now() - SERVER_START_TIME) / 1000),
         totalSyncCount: db.meta.totalSyncCount || 0,
         dataDir: DATA_DIR,
@@ -1035,6 +1351,7 @@ async function handleRequest(req, res) {
         deletedMap: bucket.deletedMap,
         settings: bucket.settings || {},
         settingsUpdatedAt: bucket.settingsUpdatedAt || 0,
+        fxRates: getFxRatesState(),
         lastSyncedAt: bucket.lastSyncedAt || 0,
         updatedBy: bucket.updatedBy || ''
       });
@@ -1168,12 +1485,20 @@ async function handleRequest(req, res) {
         const b = parseFloat(body.monthlyBudget);
         if (Number.isFinite(b) && b >= 0) bucket.settings.monthlyBudget = Math.round(b * 100) / 100;
       }
-      if (typeof body.currentSavings !== 'undefined') {
-        const s = parseFloat(body.currentSavings);
-        if (Number.isFinite(s)) bucket.settings.currentSavings = Math.round(s * 100) / 100;
-      }
       if (typeof body.currency === 'string' && body.currency.trim()) {
         bucket.settings.currency = body.currency.trim();
+      }
+      if (Array.isArray(body.savingsAccounts)) {
+        bucket.settings.savingsAccounts = sanitizeSavingsAccounts(
+          body.savingsAccounts,
+          currencyToCode(bucket.settings.currency || '$')
+        );
+      }
+      if (Array.isArray(bucket.settings.savingsAccounts) && bucket.settings.savingsAccounts.length > 0) {
+        recalculateBaseSavings(bucket.settings, getFxRatesState());
+      } else if (typeof body.currentSavings !== 'undefined') {
+        const s = parseFloat(body.currentSavings);
+        if (Number.isFinite(s)) bucket.settings.currentSavings = Math.round(s * 100) / 100;
       }
       if (body.monthlyBudgetsByMonth && typeof body.monthlyBudgetsByMonth === 'object') {
         bucket.settings.monthlyBudgetsByMonth = {
@@ -1186,7 +1511,32 @@ async function handleRequest(req, res) {
       bucket.updatedBy = 'Simple Core Dashboard';
       addSyncLog('budget-tracker', 'Simple Core Dashboard', 'Updated budget & savings settings', bucket.items.length);
       saveDatabase(false);
-      sendJson(res, 200, { ok: true, settings: bucket.settings, settingsUpdatedAt: bucket.settingsUpdatedAt });
+      sendJson(res, 200, {
+        ok: true,
+        settings: bucket.settings,
+        settingsUpdatedAt: bucket.settingsUpdatedAt,
+        fxRates: getFxRatesState()
+      });
+      return;
+    }
+
+    // 6c. FX Rate Conversion Endpoints (Daily Automatic + On-Demand Refresh)
+    if (pathname === '/api/v1/fx-rates' && req.method === 'GET') {
+      sendJson(res, 200, {
+        ok: true,
+        fxRates: getFxRatesState()
+      });
+      return;
+    }
+
+    if (pathname === '/api/v1/fx-rates/refresh' && req.method === 'POST') {
+      const fx = await fetchDailyFxRates(true);
+      const budgetBucket = ensureAppBucket('budget-tracker');
+      sendJson(res, 200, {
+        ok: true,
+        fxRates: fx,
+        budgetSettings: budgetBucket.settings || {}
+      });
       return;
     }
 
@@ -1300,6 +1650,7 @@ async function handleRequest(req, res) {
 
 // --- Bootstrap Server ---
 loadDatabase();
+startFxRateScheduler();
 
 const server = IS_TLS_ENABLED
   ? https.createServer({
@@ -1316,7 +1667,7 @@ server.keepAliveTimeout = 5000;
 const proto = IS_TLS_ENABLED ? 'https' : 'http';
 server.listen(PORT, HOST, () => {
   console.log('==================================================================');
-  console.log(` 🟢 Simple Core (v1.1.0) — Hardened Self-Hosted Sync Hub is running!`);
+  console.log(` 🟢 Simple Core (v1.2.0) — Hardened Self-Hosted Sync Hub is running!`);
   console.log(` 🌐 Web Dashboard : ${proto}://localhost:${PORT}`);
   console.log(` 🔗 Sync Endpoint : ${proto}://localhost:${PORT}/api/v1/sync/shopping-list`);
   console.log(` 🛡️ Security      : Brute-force lockout (${MAX_AUTH_FAILURES} tries -> ${Math.round(AUTH_LOCKOUT_MS / 60000)}m block) + SHA-256 timing-safe auth`);
