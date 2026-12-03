@@ -142,4 +142,4 @@ All `/api/v1/*` endpoints (except `/api/v1/health`) require your Sync Key passed
 
 Simple Core is 100% free, open-source, and self-hosted with zero tracking or subscriptions. If it helps you manage your home or budget, you can support ongoing development with a coffee:
 
-[![Support via PayPal](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-PayPal-0070ba?style=for-the-badge&logo=paypal&logoColor=white)](https://www.paypal.com/ncp/payment/Z8TVV43YTHEVU)
+[![Support via PayPal](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-PayPal-0070ba?style=for-the-badge&logo=paypal&logoColor=white)](https://www.paypal.com/ncp/payment/CQJS8ERS5WBFL)
