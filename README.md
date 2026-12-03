@@ -2,7 +2,20 @@
 
 Part of the **Simple Series** — a minimalist, zero-bloat, self-hosted data & multi-device sync hub built for **TrueNAS SCALE** and Docker.
 
-Simple Core lets you host your own data on your home server or NAS and synchronize your **Simple Shopping List** (plus **Simple Budget Tracker** and future Simple Series apps) across any number of phones, tablets, and browsers without relying on third-party clouds.
+Simple Core lets you host your own data on your home server or NAS and synchronize your **Simple Series** Android applications (**Simple Shopping List** and **Simple Budget Tracker**) across any number of phones, tablets, and browsers without relying on third-party clouds.
+
+---
+
+## 📱 Companion Android Applications (Simple Series)
+
+Simple Core is designed to pair seamlessly with the **Simple Series** Android apps via built-in QR code pairing:
+
+| App | Platform | Status | Syncs With Simple Core |
+|---|---|---|---|
+| **Simple Shopping List** | Android | *Google Play — Coming Soon* | Real-time grocery & shopping lists with conflict-free item merging and 30-day deletion tombstones |
+| **Simple Budget Tracker** | Android | *Google Play — Coming Soon* | Monthly expenses & income, category budgets, detailed multi-currency **Base Savings** breakdown, and daily FX rates |
+
+> **Note:** Direct Google Play Store download badges and links will be added here as soon as the apps go live on Google Play.
 
 ---
 
@@ -10,12 +23,14 @@ Simple Core lets you host your own data on your home server or NAS and synchroni
 
 - **Multi-App Hub for the Simple Series**:
   - **Simple Shopping List (`shopping-list`)**: Smart item-level timestamp conflict resolution (`updatedAt` Last-Write-Wins) + 30-day deletion tombstones (`deletedMap`), ensuring groceries added or crossed off on two phones simultaneously merge without ever losing an item.
-  - **Simple Budget Tracker (`budget-tracker`)**: Ready-to-use dataset namespace for syncing monthly expenses, income, and savings settings.
+  - **Simple Budget Tracker (`budget-tracker`)**: Full sync for monthly expenses, income, category budgets, merchant descriptions, and multi-currency **Base Savings** accounts (Cash, Bank, ETF, Stocks, Crypto, Gold, Deposits, Bonds).
+  - **Automatic Daily FX Rate Engine (`v1.2.0`)**: Fetches live FX rates once every 24 hours and automatically recalculates foreign-currency Base Savings accounts against your chosen base currency.
   - **Future-Proof Namespaces**: Any `/api/v1/sync/:appId` endpoint automatically provisions an isolated, conflict-free dataset bucket.
-- **Web Admin Dashboard (Port `3080`)**:
+- **Web Admin & Analytics Dashboard (Port `3080`)**:
   - **Live Shopping List Manager**: View, add, cross off, search, filter, edit, and delete shopping list items directly from your browser on TrueNAS.
+  - **Budget Analytics & Insights (`v1.2.0`)**: Clean 4-tab view (**Overview**, **Base Savings**, **Patterns & Merchants**, and **Ledger**) with 12-month cashflow charts, category donut, weekday spending patterns, top merchants, and CSV/JSON export.
   - **Offline QR Code Phone Pairing**: Built-in pure-SVG QR Code generator (100% offline/LAN private) encoding your Server URL and Sync Key for rapid mobile setup.
-  - **Import / Export Compatibility**: Directly import your existing `shopping-list-YYYY-MM-DD.json` backup from the Simple Shopping List app, or export full server snapshots.
+  - **Import / Export Compatibility**: Directly import your existing backups from Simple Shopping List or Simple Budget Tracker, or export full server snapshots.
   - **Connected Devices & Sync Audit Log**: See every device syncing with your TrueNAS server and inspect recent sync merges.
 - **Zero External Dependencies**:
   - Written in 100% native Node.js (`http`, `https`, `fs`, `crypto`) — zero `node_modules` bloat, instant `<200ms` startup, and atomic JSON storage with automatic rolling backups in `/data/backups/`.
