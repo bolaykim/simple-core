@@ -154,6 +154,11 @@
     const shoppingApp = (serverInfo.apps || []).find(a => a.appId === 'shopping-list');
     const tombstones = shoppingApp ? shoppingApp.tombstonesCount : 0;
 
+    const chatApp = (serverInfo.apps || []).find(a => a.appId === 'simple-chat');
+    if (el('tab-pill-chat')) {
+      el('tab-pill-chat').textContent = chatApp ? (chatApp.totalItems || 0) : 0;
+    }
+
     el('stat-total-syncs').textContent = serverInfo.totalSyncCount || 0;
     el('stat-tombstones').textContent = `${tombstones} deletion tombstone${tombstones === 1 ? '' : 's'} tracked`;
 
@@ -369,7 +374,7 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
 
   // --- QR Code Pairing Modal ---
   function openPairModal(targetApp) {
-    if (targetApp === 'budget-tracker' || targetApp === 'shopping-list') {
+    if (targetApp === 'budget-tracker' || targetApp === 'shopping-list' || targetApp === 'simple-chat') {
       pairTargetApp = targetApp;
     }
     const modal = el('pair-modal');
@@ -419,8 +424,27 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
         btn.classList.add('active');
         const target = el(btn.dataset.tab);
         if (target) target.classList.add('active');
+        if (btn.dataset.tab === 'tab-chat') {
+          ensureChatFrameLoaded();
+        }
       });
     });
+
+    function ensureChatFrameLoaded() {
+      const frame = el('simple-chat-frame');
+      const fullBtn = el('btn-open-chat-fullscreen');
+      const baseUrl = window.location.origin.replace(/\/+$/, '');
+      const chatUrl = `/chat/?server=${encodeURIComponent(baseUrl)}&key=${encodeURIComponent(syncKey)}`;
+      if (fullBtn) fullBtn.setAttribute('href', chatUrl);
+      if (frame && frame.getAttribute('data-loaded-key') !== syncKey) {
+        frame.src = chatUrl;
+        frame.setAttribute('data-loaded-key', syncKey);
+      }
+    }
+
+    if (el('btn-pair-simple-chat')) {
+      el('btn-pair-simple-chat').addEventListener('click', () => openPairModal('simple-chat'));
+    }
 
     // Header buttons
     el('btn-toggle-theme').addEventListener('click', toggleTheme);

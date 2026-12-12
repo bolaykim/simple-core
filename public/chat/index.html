@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#ffffff" id="theme-color-meta">
+  <meta name="description" content="Simple Chat — Minimalist self-hosted common chat room powered by Simple Core.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Simple Chat">
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+  <link rel="manifest" href="manifest.json">
+  <title>Simple Chat</title>
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    (function() {
+      try {
+        var stored = localStorage.getItem('simple_chat_settings_v1');
+        var theme = 'system';
+        if (stored) {
+          var parsed = JSON.parse(stored);
+          if (parsed && parsed.theme) theme = parsed.theme;
+        }
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var isDark = (theme === 'dark') || (theme === 'system' && prefersDark);
+        if (isDark) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+          var meta = document.getElementById('theme-color-meta');
+          if (meta) meta.setAttribute('content', '#0f1115');
+        } else if (theme === 'light') {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <div id="app-container">
+    <!-- ==================== ENTRY / NICKNAME SCREEN ==================== -->
+    <section id="entry-screen" class="screen active">
+      <div class="entry-wrapper">
+        <div class="entry-card">
+          <div class="entry-header">
+            <div class="entry-logo">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+              </svg>
+            </div>
+            <div>
+              <h1 class="entry-title">Simple Chat</h1>
+              <p class="entry-subtitle">Common Room · Powered by Simple Core</p>
+            </div>
+          </div>
+
+          <form id="join-form" autocomplete="off">
+            <!-- Avatar Preview + Nickname -->
+            <div class="nickname-preview-row">
+              <div id="entry-avatar-preview" class="avatar-circle avatar-lg">?</div>
+              <div class="form-group flex-1">
+                <label for="nickname-input">Choose your nickname</label>
+                <input
+                  type="text"
+                  id="nickname-input"
+                  placeholder="e.g. Alex, Nova, Sam..."
+                  maxlength="24"
+                  autocomplete="off"
+                  required
+                >
+              </div>
+            </div>
+
+            <!-- Simple Core Connection Section -->
+            <div class="server-box">
+              <div class="server-box-header">
+                <div class="server-box-title">
+                  <span class="status-dot" id="entry-server-dot"></span>
+                  <span id="entry-server-label">Simple Core Server</span>
+                </div>
+                <button type="button" id="btn-toggle-server-config" class="text-btn">Configure</button>
+              </div>
+              <p class="server-box-summary" id="entry-server-summary">http://localhost:3080</p>
+
+              <div id="entry-server-fields" class="server-fields hidden">
+                <div class="form-group">
+                  <label for="entry-server-url">Server URL (or paste Simple Core QR / pair link)</label>
+                  <input
+                    type="text"
+                    id="entry-server-url"
+                    placeholder="http://localhost:3080"
+                    autocomplete="off"
+                  >
+                </div>
+                <div class="form-group">
+                  <label for="entry-sync-key">Sync Key</label>
+                  <input
+                    type="password"
+                    id="entry-sync-key"
+                    placeholder="simple-core-key"
+                    autocomplete="off"
+                  >
+                </div>
+                <div class="server-test-row">
+                  <button type="button" id="btn-test-connection" class="btn-secondary btn-sm">Test Connection</button>
+                  <span id="entry-test-status" class="test-status"></span>
+                </div>
+              </div>
+            </div>
+
+            <div id="entry-error" class="inline-error hidden"></div>
+
+            <button type="submit" id="btn-join-room" class="btn-primary btn-full">
+              <span>Enter Common Room</span>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+                <polyline points="12 5 19 12 12 19"></polyline>
+              </svg>
+            </button>
+          </form>
+
+          <p class="entry-footer-note">
+            Messages sync in real time through your self-hosted Simple Core hub.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== CHAT ROOM SCREEN ==================== -->
+    <main id="chat-screen" class="screen">
+      <!-- Header -->
+      <header class="app-header">
+        <div class="header-left">
+          <div class="logo-mark">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+            </svg>
+          </div>
+          <div class="header-title-wrap">
+            <div class="header-title-row">
+              <h1 class="header-title"># Common Room</h1>
+              <span class="connection-pill" id="connection-pill" title="Simple Core connection status">
+                <span class="status-dot online" id="connection-dot"></span>
+                <span id="connection-text">Connected</span>
+              </span>
+            </div>
+            <p class="header-subtitle" id="header-subtitle">Simple Core</p>
+          </div>
+        </div>
+
+        <div class="header-actions">
+          <button id="btn-participants" class="pill-button" title="Room participants">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+              <circle cx="9" cy="7" r="4"></circle>
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+            </svg>
+            <span id="participants-count">1</span>
+          </button>
+
+          <button id="btn-nickname-chip" class="nickname-chip" title="Change nickname">
+            <span class="avatar-circle avatar-xs" id="header-user-avatar">A</span>
+            <span id="header-user-name">User</span>
+          </button>
+
+          <button id="btn-theme-toggle" class="icon-button" aria-label="Toggle theme" title="Toggle Light / Dark theme">
+            <svg id="icon-sun" class="hidden" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="5"></circle>
+              <line x1="12" y1="1" x2="12" y2="3"></line>
+              <line x1="12" y1="21" x2="12" y2="23"></line>
+              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+              <line x1="1" y1="12" x2="3" y2="12"></line>
+              <line x1="21" y1="12" x2="23" y2="12"></line>
+              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+              <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+            </svg>
+            <svg id="icon-moon" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+          </button>
+
+          <button id="btn-open-settings" class="icon-button" aria-label="Settings" title="Settings">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Messages Feed -->
+      <section class="chat-feed-wrap">
+        <div id="messages-list" class="messages-list" role="log" aria-live="polite">
+          <!-- Populated dynamically -->
+        </div>
+
+        <button id="btn-scroll-bottom" class="scroll-bottom-btn hidden" aria-label="Scroll to latest messages">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+          <span id="scroll-bottom-label">New messages</span>
+        </button>
+      </section>
+
+      <!-- Composer Area -->
+      <footer class="composer-area">
+        <!-- Reply Preview Banner -->
+        <div id="reply-banner" class="reply-banner hidden">
+          <div class="reply-banner-content">
+            <span class="reply-banner-label">Replying to <strong id="reply-banner-sender"></strong></span>
+            <span class="reply-banner-text" id="reply-banner-text"></span>
+          </div>
+          <button type="button" id="btn-cancel-reply" class="icon-button-sm" aria-label="Cancel reply">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+
+        <!-- Quick Emoji Popover -->
+        <div id="emoji-popover" class="emoji-popover hidden">
+          <button type="button" class="emoji-opt">😀</button>
+          <button type="button" class="emoji-opt">😂</button>
+          <button type="button" class="emoji-opt">😍</button>
+          <button type="button" class="emoji-opt">😎</button>
+          <button type="button" class="emoji-opt">👍</button>
+          <button type="button" class="emoji-opt">❤️</button>
+          <button type="button" class="emoji-opt">🔥</button>
+          <button type="button" class="emoji-opt">🎉</button>
+          <button type="button" class="emoji-opt">👏</button>
+          <button type="button" class="emoji-opt">🙏</button>
+          <button type="button" class="emoji-opt">🤔</button>
+          <button type="button" class="emoji-opt">🚀</button>
+        </div>
+
+        <form id="message-form" class="composer-form" autocomplete="off">
+          <button type="button" id="btn-emoji-picker" class="icon-button composer-btn" aria-label="Insert emoji" title="Emoji">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"></circle>
+              <path d="M8 14s1.5 2 4 2 4-2 4-2"></path>
+              <line x1="9" y1="9" x2="9.01" y2="9"></line>
+              <line x1="15" y1="9" x2="15.01" y2="9"></line>
+            </svg>
+          </button>
+
+          <textarea
+            id="message-input"
+            rows="1"
+            maxlength="2000"
+            placeholder="Message # Common Room..."
+            enterkeyhint="send"
+          ></textarea>
+
+          <button type="submit" id="btn-send-message" class="send-button" aria-label="Send message" disabled>
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="22" y1="2" x2="11" y2="13"></line>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+            </svg>
+          </button>
+        </form>
+      </footer>
+    </main>
+  </div>
+
+  <!-- ==================== PARTICIPANTS MODAL ==================== -->
+  <div id="participants-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>Room Participants</h2>
+        <button type="button" class="icon-button-sm modal-close" data-close="participants-modal" aria-label="Close">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-hint">People who have chatted in this common room:</p>
+        <ul id="participants-list" class="participants-list"></ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== NICKNAME MODAL ==================== -->
+  <div id="nickname-modal" class="modal-backdrop hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>Change Nickname</h2>
+        <button type="button" class="icon-button-sm modal-close" data-close="nickname-modal" aria-label="Close">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <form id="change-nickname-form" class="modal-body" autocomplete="off">
+        <div class="form-group">
+          <label for="new-nickname-input">New Nickname</label>
+          <input type="text" id="new-nickname-input" maxlength="24" required>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary modal-close" data-close="nickname-modal">Cancel</button>
+          <button type="submit" class="btn-primary">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== SETTINGS MODAL ==================== -->
+  <div id="settings-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Simple Chat Settings</h2>
+        <button type="button" class="icon-button-sm modal-close" data-close="settings-modal" aria-label="Close">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <form id="settings-server-form" autocomplete="off">
+          <h3 class="settings-section-title">Simple Core Connection</h3>
+          <div class="form-group">
+            <label for="settings-server-url">Server URL</label>
+            <input type="text" id="settings-server-url" placeholder="http://localhost:3080" required>
+          </div>
+          <div class="form-group">
+            <label for="settings-sync-key">Sync Key</label>
+            <input type="password" id="settings-sync-key" placeholder="simple-core-key" required>
+          </div>
+          <div class="settings-row">
+            <button type="submit" class="btn-primary btn-sm">Save &amp; Reconnect</button>
+            <button type="button" id="btn-copy-invite" class="btn-secondary btn-sm">Copy Invite Link</button>
+          </div>
+        </form>
+
+        <hr class="settings-divider">
+
+        <h3 class="settings-section-title">Appearance</h3>
+        <div class="form-group">
+          <label for="settings-theme-select">Theme</label>
+          <select id="settings-theme-select">
+            <option value="system">System Default</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </div>
+
+        <hr class="settings-divider">
+
+        <h3 class="settings-section-title">Room &amp; Session</h3>
+        <div class="settings-row">
+          <button type="button" id="btn-sync-now" class="btn-secondary btn-sm">Sync Now</button>
+          <button type="button" id="btn-export-chat" class="btn-secondary btn-sm">Export JSON</button>
+          <button type="button" id="btn-leave-room" class="btn-danger btn-sm">Leave Room</button>
+        </div>
+        <p class="settings-meta" id="settings-sync-meta">App ID: simple-chat</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

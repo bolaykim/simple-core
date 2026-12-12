@@ -107,6 +107,13 @@ KNOWN_APPS = {
         "description": "Monthly expense & income ledger, category budgets, and yearly wealth position synchronization.",
         "version": "1.0.0",
     },
+    "simple-chat": {
+        "id": "simple-chat",
+        "name": "Simple Chat",
+        "icon": "💬",
+        "description": "Self-hosted common room chat with nickname entry, replies, emoji reactions, and real-time multi-device sync.",
+        "version": "1.0.0",
+    },
 }
 
 db = {}
@@ -170,6 +177,15 @@ def create_initial_database() -> dict:
             },
             "budget-tracker": {
                 "appId": "budget-tracker",
+                "items": [],
+                "deletedMap": {},
+                "settings": {},
+                "settingsUpdatedAt": 0,
+                "lastSyncedAt": 0,
+                "updatedBy": "Simple Core Initializer",
+            },
+            "simple-chat": {
+                "appId": "simple-chat",
                 "items": [],
                 "deletedMap": {},
                 "settings": {},
@@ -253,6 +269,17 @@ def load_database():
             parsed["meta"]["syncKey"] = os.environ["SYNC_KEY"]
 
         parsed.setdefault("apps", {})
+        parsed["apps"].setdefault(
+            "simple-chat",
+            {
+                "appId": "simple-chat",
+                "items": [],
+                "deletedMap": {},
+                "settings": {},
+                "settingsUpdatedAt": 0,
+                "lastSyncedAt": 0,
+            },
+        )
         for app_key in ("shopping-list", "budget-tracker"):
             parsed["apps"].setdefault(
                 app_key,
@@ -762,7 +789,7 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
         )
         self.send_header("Access-Control-Max-Age", "86400")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         if IS_TLS_ENABLED:
@@ -1413,8 +1440,24 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"ok": False, "error": f"API endpoint not found: {method} {pathname}"})
             return
 
+        # Redirect /chat -> /chat/ so relative assets resolve cleanly
+        if pathname == "/chat":
+            qs = f"?{parsed.query}" if parsed.query else ""
+            self.send_response(302)
+            self._send_security_and_cors(False)
+            self.send_header("Location", f"/chat/{qs}")
+            self.end_headers()
+            return
+
         # Serve static files from public/
-        rel_path = "index.html" if pathname == "/" else ("pair.html" if pathname == "/pair" else pathname.lstrip("/"))
+        if pathname == "/":
+            rel_path = "index.html"
+        elif pathname == "/pair":
+            rel_path = "pair.html"
+        elif pathname == "/chat/":
+            rel_path = os.path.join("chat", "index.html")
+        else:
+            rel_path = pathname.lstrip("/")
         full_path = os.path.normpath(os.path.join(PUBLIC_DIR, rel_path))
         if not full_path.startswith(PUBLIC_DIR) or not os.path.isfile(full_path):
             full_path = os.path.join(PUBLIC_DIR, "index.html")

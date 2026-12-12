@@ -1,0 +1,17 @@
+{
+  "name": "Simple Chat",
+  "short_name": "Simple Chat",
+  "description": "Minimalist self-hosted common chat room powered by Simple Core.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f8f9fa",
+  "theme_color": "#10b981",
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

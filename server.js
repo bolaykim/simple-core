@@ -100,6 +100,13 @@ const KNOWN_APPS = {
     icon: '💰',
     description: 'Monthly expense & income ledger, category budgets, and yearly wealth position synchronization.',
     version: '1.0.0'
+  },
+  'simple-chat': {
+    id: 'simple-chat',
+    name: 'Simple Chat',
+    icon: '💬',
+    description: 'Self-hosted common room chat with nickname entry, replies, emoji reactions, and real-time multi-device sync.',
+    version: '1.0.0'
   }
 };
 
@@ -158,6 +165,15 @@ function createInitialDatabase() {
       },
       'budget-tracker': {
         appId: 'budget-tracker',
+        items: [],
+        deletedMap: {},
+        settings: {},
+        settingsUpdatedAt: 0,
+        lastSyncedAt: 0,
+        updatedBy: 'Simple Core Initializer'
+      },
+      'simple-chat': {
+        appId: 'simple-chat',
         items: [],
         deletedMap: {},
         settings: {},
@@ -226,6 +242,16 @@ function loadDatabase() {
     if (!parsed.apps['budget-tracker']) {
       parsed.apps['budget-tracker'] = {
         appId: 'budget-tracker',
+        items: [],
+        deletedMap: {},
+        settings: {},
+        settingsUpdatedAt: 0,
+        lastSyncedAt: 0
+      };
+    }
+    if (!parsed.apps['simple-chat']) {
+      parsed.apps['simple-chat'] = {
+        appId: 'simple-chat',
         items: [],
         deletedMap: {},
         settings: {},
@@ -798,7 +824,7 @@ function setSecurityAndCorsHeaders(res, isApi = false) {
 
   // Hardening headers
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   if (IS_TLS_ENABLED) {
@@ -967,7 +993,19 @@ const MIME_TYPES = {
 };
 
 function serveStaticFile(req, res, pathname) {
-  let safePath = pathname === '/' ? '/index.html' : (pathname === '/pair' ? '/pair.html' : pathname);
+  if (pathname === '/chat') {
+    const queryIdx = req.url.indexOf('?');
+    const qs = queryIdx !== -1 ? req.url.slice(queryIdx) : '';
+    setSecurityAndCorsHeaders(res, false);
+    res.writeHead(302, { Location: `/chat/${qs}` });
+    res.end();
+    return;
+  }
+  let safePath = pathname === '/'
+    ? '/index.html'
+    : (pathname === '/pair'
+      ? '/pair.html'
+      : (pathname === '/chat/' ? '/chat/index.html' : pathname));
   safePath = path.normalize(safePath).replace(/^(\.\.[\/\\])+/, '');
   const fullPath = path.join(PUBLIC_DIR, safePath);
 

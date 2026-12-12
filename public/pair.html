@@ -105,8 +105,14 @@
     <a id="btn-launch-budget" href="#" class="btn-open" style="margin-bottom: 10px;">
       💰 Open in Simple Budget Tracker
     </a>
-    <a id="btn-launch-shopping" href="#" class="btn-open" style="background: linear-gradient(135deg, #3b82f6, #2563eb); box-shadow: 0 4px 12px rgba(59, 130, 246, 0.25);">
+    <a id="btn-launch-shopping" href="#" class="btn-open" style="margin-bottom: 10px; background: linear-gradient(135deg, #3b82f6, #2563eb); box-shadow: 0 4px 12px rgba(59, 130, 246, 0.25);">
       🛒 Open in Simple Shopping List
+    </a>
+    <a id="btn-launch-chat" href="#" class="btn-open" style="margin-bottom: 10px; background: linear-gradient(135deg, #8b5cf6, #7c3aed); box-shadow: 0 4px 12px rgba(139, 92, 246, 0.25);">
+      💬 Open in Simple Chat (APK)
+    </a>
+    <a id="btn-launch-chat-web" href="#" class="btn-open" style="background: var(--subtle); color: var(--text); border: 1px solid var(--border); box-shadow: none;">
+      🌐 Open Simple Chat in Browser
     </a>
 
     <div class="details-box">
@@ -142,12 +148,18 @@
 
       var shoppingLink = 'simpleshoppinglist://pair' + qs;
       var budgetLink = 'simplebudgettracker://pair' + qs;
+      var chatLink = 'simplechat://pair' + qs;
+      var chatWebLink = serverUrl + '/chat/?server=' + encodeURIComponent(serverUrl) + '&key=' + encodeURIComponent(syncKey);
 
       document.getElementById('btn-launch-shopping').setAttribute('href', shoppingLink);
       document.getElementById('btn-launch-budget').setAttribute('href', budgetLink);
+      document.getElementById('btn-launch-chat').setAttribute('href', chatLink);
+      document.getElementById('btn-launch-chat-web').setAttribute('href', chatWebLink);
 
       // Automatically trigger deep link into the requested Simple Series app
-      var autoLink = appTarget === 'budget-tracker' ? budgetLink : shoppingLink;
+      var autoLink = appTarget === 'budget-tracker'
+        ? budgetLink
+        : (appTarget === 'simple-chat' ? chatLink : shoppingLink);
       setTimeout(function() {
         window.location.href = autoLink;
       }, 220);
