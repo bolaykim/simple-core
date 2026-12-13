@@ -1409,6 +1409,9 @@ async function handleRequest(req, res) {
 
     // 2. Server Overview / Info Endpoint
     if (pathname === '/api/v1/info' && req.method === 'GET') {
+      const enabledAppsMap = (db.meta && db.meta.enabledApps && typeof db.meta.enabledApps === 'object')
+        ? db.meta.enabledApps
+        : {};
       const appsSummary = Object.keys({ ...KNOWN_APPS, ...db.apps }).map(appId => {
         const bucket = db.apps[appId] || { items: [], deletedMap: {}, lastSyncedAt: 0 };
         const known = KNOWN_APPS[appId] || {
@@ -1423,6 +1426,7 @@ async function handleRequest(req, res) {
           name: known.name,
           icon: known.icon,
           description: known.description,
+          enabled: enabledAppsMap[appId] !== false,
           totalItems: items.length,
           completedItems: items.filter(i => i.completed).length,
           pendingItems: items.filter(i => !i.completed).length,
@@ -1462,6 +1466,7 @@ async function handleRequest(req, res) {
           totalBlockedAttacks: db.meta.blockedAttackCount || 0
         },
         apps: appsSummary,
+        enabledApps: enabledAppsMap,
         devices: Object.values(db.devices).sort((a, b) => (b.lastSyncAt || 0) - (a.lastSyncAt || 0)),
         syncLogs: db.syncLogs.slice(0, 50)
       });
@@ -1888,11 +1893,23 @@ async function handleRequest(req, res) {
         db.meta.syncKey = cleanedKey;
         addSyncLog('system', 'Simple Core Dashboard', 'Updated server configuration / Sync Key', 0);
       }
+      if (body.enabledApps && typeof body.enabledApps === 'object') {
+        if (!db.meta.enabledApps || typeof db.meta.enabledApps !== 'object') {
+          db.meta.enabledApps = {};
+        }
+        for (const [appId, val] of Object.entries(body.enabledApps)) {
+          if (typeof appId === 'string' && appId.trim()) {
+            db.meta.enabledApps[appId.trim()] = Boolean(val);
+          }
+        }
+        addSyncLog('system', 'Simple Core Dashboard', 'Updated enabled Simple Series applications', 0);
+      }
       saveDatabase(true);
       sendJson(res, 200, {
         ok: true,
         serverName: db.meta.serverName,
-        syncKey: db.meta.syncKey
+        syncKey: db.meta.syncKey,
+        enabledApps: db.meta.enabledApps || {}
       });
       return;
     }

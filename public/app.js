@@ -105,6 +105,8 @@
       renderAppsHub();
       renderDevicesAndLogs();
       renderSettingsForm();
+      renderSettingsAppsToggles();
+      applyAppEnabledStates();
     } catch (err) {
       console.warn('Dashboard refresh error:', err.message);
     }
@@ -141,20 +143,21 @@
 
     const devices = serverInfo.devices || [];
     const apps = serverInfo.apps || [];
-    const activeAppCount = apps.filter(a =>
+    const enabledApps = apps.filter(a => a.enabled !== false);
+    const activeAppCount = enabledApps.filter(a =>
       (a.totalItems || 0) > 0 || devices.some(d => d.appId === a.appId)
     ).length;
 
     if (el('stat-active-apps')) {
-      el('stat-active-apps').textContent = `${activeAppCount} / ${Math.max(apps.length, 3)}`;
+      el('stat-active-apps').textContent = `${enabledApps.length} / ${Math.max(apps.length, 3)}`;
     }
     if (el('stat-active-apps-sub')) {
       el('stat-active-apps-sub').textContent = activeAppCount > 0
-        ? `${activeAppCount} app${activeAppCount === 1 ? '' : 's'} actively syncing`
-        : 'Pair an app to get started';
+        ? `${activeAppCount} syncing • ${enabledApps.length} enabled`
+        : `${enabledApps.length} enabled in Settings`;
     }
     if (el('tab-pill-apps')) {
-      el('tab-pill-apps').textContent = activeAppCount;
+      el('tab-pill-apps').textContent = enabledApps.length;
     }
 
     el('stat-devices-count').textContent = devices.length;
@@ -314,7 +317,14 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
       androidUrl: 'https://play.google.com/store/apps/details?id=com.simpleshoppinglist_v1',
       androidLabel: 'Android (Google Play)',
       iosUrl: '',
-      iosLabel: 'iOS (Coming Soon)'
+      iosLabel: 'iOS (Coming Soon)',
+      tagline: 'Fast, conflict-free grocery & shopping lists shared across every device in your household.',
+      features: [
+        'Instant bidirectional sync between phones, tablets, and this Simple Core web dashboard',
+        'Smart Last-Write-Wins conflict merging with 30-day deletion tombstones so items never resurrect',
+        'One-tap check-off, compact list mode, search, and JSON backup import/export',
+        '100% private and self-hosted on your own TrueNAS or Docker server'
+      ]
     },
     'budget-tracker': {
       tabId: 'tab-budget',
@@ -324,7 +334,14 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
       androidUrl: 'https://play.google.com/store/apps/details?id=com.simplebudgettracker_v1',
       androidLabel: 'Android (Google Play)',
       iosUrl: '',
-      iosLabel: 'iOS (Coming Soon)'
+      iosLabel: 'iOS (Coming Soon)',
+      tagline: 'Minimalist monthly expense & income tracker paired with deep financial analytics and multi-currency Base Savings.',
+      features: [
+        '12-month cashflow charts, category distribution donut, weekday patterns, and top merchants',
+        'Detailed Base Savings breakdown (Cash, Bank, ETF, Stocks, Crypto, Gold, Deposits)',
+        'Automatic daily FX rate conversion that recalculates foreign-currency savings in your chosen currency',
+        'Full filterable transaction ledger and CSV/JSON export synced with the mobile app'
+      ]
     },
     'simple-chat': {
       tabId: 'tab-chat',
@@ -333,9 +350,37 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
       androidUrl: 'https://github.com/bolaykim/simple-core/releases',
       androidLabel: 'Android (APK / Web)',
       iosUrl: '',
-      iosLabel: 'iOS (Coming Soon)'
+      iosLabel: 'iOS (Coming Soon)',
+      tagline: 'Private, self-hosted family or household common chat room running right inside Simple Core.',
+      features: [
+        'Real-time messaging hosted entirely on your own server with zero third-party cloud accounts',
+        'Accessible directly from this dashboard, full-screen browser view, or the companion Android APK',
+        'Quick QR code pairing using your existing Simple Core Sync Key',
+        'Isolated sync namespace (/api/v1/sync/simple-chat) backed up with your server snapshots'
+      ]
     }
   };
+
+  function isAppEnabled(appId) {
+    if (!serverInfo) return true;
+    const map = serverInfo.enabledApps || {};
+    return map[appId] !== false;
+  }
+
+  async function setAppEnabled(appId, enabled) {
+    try {
+      await apiFetch('/api/v1/settings', {
+        method: 'POST',
+        body: JSON.stringify({ enabledApps: { [appId]: Boolean(enabled) } })
+      });
+      await refreshAll();
+      const appObj = (serverInfo && serverInfo.apps || []).find(a => a.appId === appId);
+      const label = appObj ? appObj.name : appId;
+      showToast(`${label} ${enabled ? 'enabled' : 'disabled'}`);
+    } catch (err) {
+      showToast('Failed to update app status: ' + err.message);
+    }
+  }
 
   function renderAppsHub() {
     const container = el('apps-hub-grid');
@@ -343,6 +388,9 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
 
     const devices = serverInfo.devices || [];
     const apps = [...(serverInfo.apps || [])].sort((a, b) => {
+      const aEnabled = a.enabled !== false ? 1 : 0;
+      const bEnabled = b.enabled !== false ? 1 : 0;
+      if (aEnabled !== bEnabled) return bEnabled - aEnabled;
       const aActive = ((a.totalItems || 0) > 0 || devices.some(d => d.appId === a.appId)) ? 1 : 0;
       const bActive = ((b.totalItems || 0) > 0 || devices.some(d => d.appId === b.appId)) ? 1 : 0;
       return bActive - aActive;
@@ -352,18 +400,26 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
       const meta = HUB_APP_META[app.appId] || {};
       const appDevices = devices.filter(d => d.appId === app.appId);
       const count = app.totalItems || 0;
-      const isActive = count > 0 || appDevices.length > 0;
+      const enabled = app.enabled !== false;
+      const isActive = enabled && (count > 0 || appDevices.length > 0);
       const unit = count === 1 ? (meta.unitLabel || 'record') : (meta.unitPlural || `${meta.unitLabel || 'record'}s`);
 
-      const statusBadge = isActive
-        ? `<span class="hub-status-pill active"><span class="hub-status-dot"></span>Active</span>`
-        : `<span class="hub-status-pill idle">Not set up</span>`;
+      let statusBadge;
+      if (!enabled) {
+        statusBadge = `<span class="hub-status-pill disabled">Disabled</span>`;
+      } else if (isActive) {
+        statusBadge = `<span class="hub-status-pill active"><span class="hub-status-dot"></span>Active</span>`;
+      } else {
+        statusBadge = `<span class="hub-status-pill idle">Enabled • Not synced</span>`;
+      }
 
-      const statsParts = [`${count} ${unit}`];
-      if (appDevices.length > 0) {
+      const statsParts = enabled
+        ? [`${count} ${unit}`]
+        : ['Disabled in Settings • Synced data preserved'];
+      if (enabled && appDevices.length > 0) {
         statsParts.push(`${appDevices.length} device${appDevices.length === 1 ? '' : 's'}`);
       }
-      if (app.lastSyncedAt) {
+      if (enabled && app.lastSyncedAt) {
         statsParts.push(`Synced ${formatTimeAgo(app.lastSyncedAt)}`);
       }
 
@@ -375,12 +431,21 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
         ? `<a href="${escapeHtml(meta.iosUrl)}" target="_blank" rel="noopener noreferrer" class="store-pill ios">🍎 ${escapeHtml(meta.iosLabel || 'iOS')}</a>`
         : `<span class="store-pill disabled" title="iOS release coming soon">🍎 ${escapeHtml(meta.iosLabel || 'iOS (Coming Soon)')}</span>`;
 
-      const openBtn = meta.tabId
-        ? `<button type="button" class="btn btn-primary btn-sm btn-hub-open" data-open-tab="${escapeHtml(meta.tabId)}">${escapeHtml(meta.openLabel || 'Open')} →</button>`
-        : '';
+      let actionButtons = '';
+      if (!enabled) {
+        actionButtons = `
+          <button type="button" class="btn btn-primary btn-sm btn-hub-enable" data-enable-app="${escapeHtml(app.appId)}">Enable</button>
+          ${meta.tabId ? `<button type="button" class="btn btn-ghost btn-sm btn-hub-open" data-open-tab="${escapeHtml(meta.tabId)}">About →</button>` : ''}
+        `;
+      } else {
+        actionButtons = `
+          ${meta.tabId ? `<button type="button" class="btn btn-primary btn-sm btn-hub-open" data-open-tab="${escapeHtml(meta.tabId)}">${escapeHtml(meta.openLabel || 'Open')} →</button>` : ''}
+          <button type="button" class="btn btn-secondary btn-sm btn-hub-pair" data-pair-app="${escapeHtml(app.appId)}">📱 Pair</button>
+        `;
+      }
 
       return `
-        <div class="hub-app-card ${isActive ? 'is-active' : ''}">
+        <div class="hub-app-card ${isActive ? 'is-active' : ''} ${!enabled ? 'is-disabled' : ''}">
           <div class="hub-app-header">
             <div class="hub-app-identity">
               <div class="app-hub-icon">${app.icon || '📦'}</div>
@@ -393,8 +458,7 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
               </div>
             </div>
             <div class="hub-app-actions">
-              ${openBtn}
-              <button type="button" class="btn btn-secondary btn-sm btn-hub-pair" data-pair-app="${escapeHtml(app.appId)}">📱 Pair</button>
+              ${actionButtons}
             </div>
           </div>
 
@@ -408,6 +472,101 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
         </div>
       `;
     }).join('');
+  }
+
+  function renderSettingsAppsToggles() {
+    const container = el('settings-apps-toggles');
+    if (!container || !serverInfo) return;
+
+    const apps = serverInfo.apps || [];
+    container.innerHTML = apps.map(app => {
+      const enabled = app.enabled !== false;
+      const meta = HUB_APP_META[app.appId] || {};
+      return `
+        <div class="settings-app-row">
+          <div class="settings-app-info">
+            <div class="app-hub-icon settings-app-icon">${app.icon || '📦'}</div>
+            <div>
+              <div class="device-title">${escapeHtml(app.name)}</div>
+              <div class="device-sub">${escapeHtml(meta.tagline || app.description || '')}</div>
+            </div>
+          </div>
+          <label class="toggle-switch" title="${enabled ? 'Disable' : 'Enable'} ${escapeHtml(app.name)}">
+            <input type="checkbox" class="toggle-app-enabled" data-app-id="${escapeHtml(app.appId)}" ${enabled ? 'checked' : ''} />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function applyAppEnabledStates() {
+    if (!serverInfo) return;
+    const apps = serverInfo.apps || [];
+
+    ['shopping-list', 'budget-tracker', 'simple-chat'].forEach(appId => {
+      const enabled = isAppEnabled(appId);
+      const meta = HUB_APP_META[appId] || {};
+      const appObj = apps.find(a => a.appId === appId) || { name: appId, icon: '📦', description: '' };
+
+      // Update nav tab appearance (remains clickable so users see the explainer)
+      if (meta.tabId) {
+        const navBtn = document.querySelector(`.nav-tab[data-tab="${meta.tabId}"]`);
+        if (navBtn) {
+          navBtn.classList.toggle('is-disabled-app', !enabled);
+        }
+      }
+
+      const activeEl = el(`app-active-${appId}`);
+      const disabledEl = el(`app-disabled-${appId}`);
+      if (activeEl) activeEl.classList.toggle('hidden', !enabled);
+      if (disabledEl) {
+        disabledEl.classList.toggle('hidden', enabled);
+        if (!enabled) {
+          const featuresHtml = (meta.features || []).map(f => `<li>${escapeHtml(f)}</li>`).join('');
+          const androidLink = meta.androidUrl
+            ? `<a href="${escapeHtml(meta.androidUrl)}" target="_blank" rel="noopener noreferrer" class="store-pill android">🤖 ${escapeHtml(meta.androidLabel || 'Android')}</a>`
+            : '';
+          const iosLink = meta.iosUrl
+            ? `<a href="${escapeHtml(meta.iosUrl)}" target="_blank" rel="noopener noreferrer" class="store-pill ios">🍎 ${escapeHtml(meta.iosLabel || 'iOS')}</a>`
+            : `<span class="store-pill disabled">🍎 ${escapeHtml(meta.iosLabel || 'iOS (Coming Soon)')}</span>`;
+
+          disabledEl.innerHTML = `
+            <div class="card app-explainer-card">
+              <div class="app-explainer-badge">Currently Disabled</div>
+              <div class="app-explainer-icon">${appObj.icon || '📦'}</div>
+              <h2>${escapeHtml(appObj.name)}</h2>
+              <p class="app-explainer-tagline">${escapeHtml(meta.tagline || appObj.description || '')}</p>
+              ${featuresHtml ? `<ul class="app-explainer-features">${featuresHtml}</ul>` : ''}
+              <div class="app-explainer-actions">
+                <button type="button" class="btn btn-primary btn-enable-from-explainer" data-enable-app="${escapeHtml(appId)}">
+                  ✅ Enable ${escapeHtml(appObj.name)}
+                </button>
+                <button type="button" class="btn btn-secondary btn-jump-settings-from-explainer">
+                  ⚙️ Manage in Settings
+                </button>
+              </div>
+              <div class="app-explainer-stores">
+                <span>Companion Mobile Apps:</span>
+                <div class="hub-store-links">
+                  ${androidLink}
+                  ${iosLink}
+                </div>
+              </div>
+            </div>
+          `;
+        }
+      }
+
+      // If Simple Chat is disabled, unload iframe so it uses zero resources
+      if (appId === 'simple-chat' && !enabled) {
+        const frame = el('simple-chat-frame');
+        if (frame && frame.src) {
+          frame.removeAttribute('src');
+          frame.removeAttribute('data-loaded-key');
+        }
+      }
+    });
   }
 
   function renderDevicesAndLogs() {
@@ -529,16 +688,43 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
       btn.addEventListener('click', () => switchTab(btn.dataset.tab));
     });
 
-    // Hub app cards: Open tab or Pair app
+    // Hub app cards: Open tab, Pair app, or Enable disabled app
     const hubGrid = el('apps-hub-grid');
     if (hubGrid) {
       hubGrid.addEventListener('click', (e) => {
         const openBtn = e.target.closest('.btn-hub-open');
         const pairBtn = e.target.closest('.btn-hub-pair');
+        const enableBtn = e.target.closest('.btn-hub-enable');
         if (openBtn && openBtn.dataset.openTab) {
           switchTab(openBtn.dataset.openTab);
         } else if (pairBtn && pairBtn.dataset.pairApp) {
           openPairModal(pairBtn.dataset.pairApp);
+        } else if (enableBtn && enableBtn.dataset.enableApp) {
+          setAppEnabled(enableBtn.dataset.enableApp, true);
+        }
+      });
+    }
+
+    // Settings: Enable/Disable Simple Series Apps toggles
+    const settingsAppsToggles = el('settings-apps-toggles');
+    if (settingsAppsToggles) {
+      settingsAppsToggles.addEventListener('change', (e) => {
+        const toggle = e.target.closest('.toggle-app-enabled');
+        if (!toggle || !toggle.dataset.appId) return;
+        setAppEnabled(toggle.dataset.appId, toggle.checked);
+      });
+    }
+
+    // Disabled App Explainer views: Enable button & Manage in Settings button
+    const dashMain = el('dashboard-main');
+    if (dashMain) {
+      dashMain.addEventListener('click', (e) => {
+        const enableBtn = e.target.closest('.btn-enable-from-explainer');
+        const settingsBtn = e.target.closest('.btn-jump-settings-from-explainer');
+        if (enableBtn && enableBtn.dataset.enableApp) {
+          setAppEnabled(enableBtn.dataset.enableApp, true);
+        } else if (settingsBtn) {
+          switchTab('tab-settings');
         }
       });
     }
@@ -557,6 +743,7 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
     }
 
     function ensureChatFrameLoaded() {
+      if (!isAppEnabled('simple-chat')) return;
       const frame = el('simple-chat-frame');
       const fullBtn = el('btn-open-chat-fullscreen');
       const baseUrl = window.location.origin.replace(/\/+$/, '');

@@ -1195,6 +1195,9 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
 
         # 1. Server Info
         if pathname == "/api/v1/info" and method == "GET":
+            enabled_apps_map = db.get("meta", {}).get("enabledApps")
+            if not isinstance(enabled_apps_map, dict):
+                enabled_apps_map = {}
             all_app_ids = list(dict.fromkeys(list(KNOWN_APPS.keys()) + list(db["apps"].keys())))
             apps_summary = []
             for app_id in all_app_ids:
@@ -1215,6 +1218,7 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
                         "name": known["name"],
                         "icon": known["icon"],
                         "description": known["description"],
+                        "enabled": enabled_apps_map.get(app_id, True) is not False,
                         "totalItems": len(items),
                         "completedItems": comp,
                         "pendingItems": len(items) - comp,
@@ -1251,6 +1255,7 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
                         "totalBlockedAttacks": int(db["meta"].get("blockedAttackCount") or 0),
                     },
                     "apps": apps_summary,
+                    "enabledApps": enabled_apps_map,
                     "devices": devices_sorted,
                     "syncLogs": (db.get("syncLogs") or [])[:50],
                 },
@@ -1616,8 +1621,25 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
                     return
                 db["meta"]["syncKey"] = cleaned
                 add_sync_log("system", "Simple Core Dashboard", "Updated server configuration / Sync Key", 0)
+            if isinstance(body.get("enabledApps"), dict):
+                existing_enabled = db["meta"].get("enabledApps")
+                if not isinstance(existing_enabled, dict):
+                    existing_enabled = {}
+                for k, v in body["enabledApps"].items():
+                    if isinstance(k, str) and k.strip():
+                        existing_enabled[k.strip()] = bool(v)
+                db["meta"]["enabledApps"] = existing_enabled
+                add_sync_log("system", "Simple Core Dashboard", "Updated enabled Simple Series applications", 0)
             save_database(True)
-            self._send_json(200, {"ok": True, "serverName": db["meta"]["serverName"], "syncKey": db["meta"]["syncKey"]})
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "serverName": db["meta"]["serverName"],
+                    "syncKey": db["meta"]["syncKey"],
+                    "enabledApps": db["meta"].get("enabledApps") or {},
+                },
+            )
             return
 
         # 8. Backup & Restore

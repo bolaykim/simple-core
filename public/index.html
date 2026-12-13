@@ -250,7 +250,8 @@
 
       <!-- TAB 2: Live Shopping List Manager (Clean & Focused) -->
       <section id="tab-shopping" class="tab-panel">
-        <div class="shopping-centered-wrap">
+        <div id="app-disabled-shopping-list" class="app-disabled-view hidden"></div>
+        <div id="app-active-shopping-list" class="shopping-centered-wrap">
           <!-- App-Style Shopping List Card -->
           <div class="card ssl-app-card">
             <!-- App Header -->
@@ -392,6 +393,8 @@
 
       <!-- TAB 2: Budget Tracker Data Insights & Ledger -->
       <section id="tab-budget" class="tab-panel">
+        <div id="app-disabled-budget-tracker" class="app-disabled-view hidden"></div>
+        <div id="app-active-budget-tracker">
         <!-- Streamlined Header & Period Bar -->
         <div class="card budget-header-card">
           <div class="budget-header-row">
@@ -621,11 +624,13 @@
             </div>
           </div>
         </div>
+        </div>
       </section>
 
       <!-- TAB 2.5: Simple Chat Common Room -->
       <section id="tab-chat" class="tab-panel">
-        <div class="card" style="padding: 16px;">
+        <div id="app-disabled-simple-chat" class="app-disabled-view hidden"></div>
+        <div id="app-active-simple-chat" class="card" style="padding: 16px;">
           <div class="card-header" style="margin-bottom: 12px;">
             <div>
               <h2>💬 Simple Chat — Common Room</h2>
@@ -680,6 +685,17 @@
 
       <!-- TAB 4: TrueNAS Configuration & Server Settings -->
       <section id="tab-settings" class="tab-panel">
+        <!-- Simple Series Applications Enable / Disable Controls -->
+        <div class="card settings-apps-card">
+          <div class="card-header">
+            <div>
+              <h2>Simple Series Applications</h2>
+              <p class="card-subtitle">Choose which apps are active in your Simple Core dashboard. Disabling an app keeps your synced data safe and shows an overview when its tab is clicked.</p>
+            </div>
+          </div>
+          <div id="settings-apps-toggles" class="settings-apps-list"></div>
+        </div>
+
         <div class="panel-grid-two">
           <!-- Server & Security Settings -->
           <div class="card">
