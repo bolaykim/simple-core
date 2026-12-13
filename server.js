@@ -46,6 +46,9 @@ const authFailureMap = new Map(); // ip -> { count, firstFailedAt, lockedUntil }
 const TOMBSTONE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const MAX_SYNC_LOGS = 100;
 const MAX_BACKUPS = 10;
+const CALL_PEER_TTL_MS = 15000;
+const callPeers = new Map();   // peerId -> { peerId, nickname, color, hasVideo, joinedAt, lastSeenAt }
+const callSignals = new Map(); // targetPeerId -> [{ id, fromPeerId, fromName, type, payload, ts }]
 const SERVER_START_TIME = Date.now();
 const FX_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000; // Daily automatic FX refresh
 const FX_CHECK_INTERVAL_MS = 60 * 60 * 1000; // Check every hour if 24h elapsed
@@ -831,7 +834,7 @@ function setSecurityAndCorsHeaders(res, isApi = false) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
   if (IS_TLS_ENABLED) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
@@ -1070,6 +1073,33 @@ function serveStaticFile(req, res, pathname) {
   });
 }
 
+function pruneStaleCallPeers() {
+  const cutoff = Date.now() - CALL_PEER_TTL_MS;
+  for (const [pid, peer] of callPeers.entries()) {
+    if ((peer.lastSeenAt || 0) < cutoff) {
+      callPeers.delete(pid);
+      callSignals.delete(pid);
+      for (const [otherId, inbox] of callSignals.entries()) {
+        if (otherId !== pid) {
+          inbox.push({
+            id: `sig_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            fromPeerId: pid,
+            fromName: peer.nickname || 'Guest',
+            type: 'bye',
+            payload: {},
+            ts: Date.now()
+          });
+        }
+      }
+    }
+  }
+}
+
+function getActiveCallPeersList() {
+  pruneStaleCallPeers();
+  return Array.from(callPeers.values()).sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
+}
+
 // --- Request Router ---
 async function handleRequest(req, res) {
   setSecurityAndCorsHeaders(res, false);
@@ -1268,6 +1298,113 @@ async function handleRequest(req, res) {
         fs.createReadStream(binPath).pipe(res);
         return;
       }
+    }
+
+    // 1c. WebRTC Call Signaling Endpoints (In-Memory, Zero-Dependency)
+    if (pathname === '/api/v1/call/state' && req.method === 'GET') {
+      const peers = getActiveCallPeersList();
+      sendJson(res, 200, { ok: true, active: peers.length > 0, peers });
+      return;
+    }
+
+    if (pathname === '/api/v1/call/join' && req.method === 'POST') {
+      const peerId = String(body.peerId || '').trim().slice(0, 64);
+      if (!peerId) {
+        sendJson(res, 400, { ok: false, error: 'peerId is required' });
+        return;
+      }
+      const now = Date.now();
+      const existing = callPeers.get(peerId);
+      callPeers.set(peerId, {
+        peerId,
+        nickname: String(body.nickname || 'Guest').trim().slice(0, 32) || 'Guest',
+        color: String(body.color || '#10b981').trim().slice(0, 20),
+        hasVideo: Boolean(body.hasVideo),
+        joinedAt: existing ? existing.joinedAt : now,
+        lastSeenAt: now
+      });
+      if (!callSignals.has(peerId)) {
+        callSignals.set(peerId, []);
+      }
+      const peers = getActiveCallPeersList();
+      sendJson(res, 200, { ok: true, active: peers.length > 0, peers });
+      return;
+    }
+
+    if (pathname === '/api/v1/call/leave' && req.method === 'POST') {
+      const peerId = String(body.peerId || '').trim().slice(0, 64);
+      if (peerId && callPeers.has(peerId)) {
+        const leaving = callPeers.get(peerId);
+        callPeers.delete(peerId);
+        callSignals.delete(peerId);
+        for (const [otherId, inbox] of callSignals.entries()) {
+          if (otherId !== peerId) {
+            inbox.push({
+              id: `sig_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              fromPeerId: peerId,
+              fromName: (leaving && leaving.nickname) || 'Guest',
+              type: 'bye',
+              payload: {},
+              ts: Date.now()
+            });
+          }
+        }
+      }
+      const peers = getActiveCallPeersList();
+      sendJson(res, 200, { ok: true, active: peers.length > 0, peers });
+      return;
+    }
+
+    if (pathname === '/api/v1/call/signal' && req.method === 'POST') {
+      const fromPeerId = String(body.fromPeerId || '').trim().slice(0, 64);
+      const toPeerId = String(body.toPeerId || '').trim().slice(0, 64);
+      const type = String(body.type || '').trim().slice(0, 32);
+      if (!fromPeerId || !toPeerId || !type) {
+        sendJson(res, 400, { ok: false, error: 'fromPeerId, toPeerId, and type are required' });
+        return;
+      }
+      const now = Date.now();
+      const senderPeer = callPeers.get(fromPeerId);
+      if (senderPeer) {
+        senderPeer.lastSeenAt = now;
+        if (type === 'media-state' && body.payload && typeof body.payload.hasVideo === 'boolean') {
+          senderPeer.hasVideo = body.payload.hasVideo;
+        }
+      }
+      const sigObj = {
+        id: `sig_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        fromPeerId,
+        fromName: String(body.fromName || (senderPeer && senderPeer.nickname) || 'Guest').slice(0, 32),
+        type,
+        payload: body.payload || {},
+        ts: now
+      };
+      if (toPeerId === '*') {
+        for (const [pid, inbox] of callSignals.entries()) {
+          if (pid !== fromPeerId) {
+            inbox.push(sigObj);
+            if (inbox.length > 200) inbox.splice(0, inbox.length - 200);
+          }
+        }
+      } else {
+        if (!callSignals.has(toPeerId)) callSignals.set(toPeerId, []);
+        const inbox = callSignals.get(toPeerId);
+        inbox.push(sigObj);
+        if (inbox.length > 200) inbox.splice(0, inbox.length - 200);
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (pathname === '/api/v1/call/poll' && req.method === 'GET') {
+      const peerId = String(parsedUrl.searchParams.get('peerId') || '').trim().slice(0, 64);
+      if (peerId && callPeers.has(peerId)) {
+        callPeers.get(peerId).lastSeenAt = Date.now();
+      }
+      const peers = getActiveCallPeersList();
+      const signals = peerId && callSignals.has(peerId) ? callSignals.get(peerId).splice(0) : [];
+      sendJson(res, 200, { ok: true, active: peers.length > 0, peers, signals });
+      return;
     }
 
     // 2. Server Overview / Info Endpoint

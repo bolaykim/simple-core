@@ -38,7 +38,10 @@
   };
 
   let settings = {
-    theme: 'system'
+    theme: 'system',
+    turnUrl: '',
+    turnUser: '',
+    turnPass: ''
   };
 
   let deviceId = '';
@@ -54,6 +57,24 @@
   let recordingStartMs = 0;
   let recordingTimerId = null;
   let isUploadingMedia = false;
+
+  // --- Voice / Video Call (WebRTC) State ---
+  let inCall = false;
+  let callMinimized = false;
+  let callPeerId = '';
+  let localStream = null;
+  let callHasVideo = false;
+  let callMicMuted = false;
+  let currentFacingMode = 'user';
+  let callStartTime = 0;
+  let callDurationTimer = null;
+  let callPollTimer = null;
+  let isCallPolling = false;
+  let activeRoomCallPeers = [];
+  const peerConnections = new Map(); // remotePeerId -> RTCPeerConnection
+  const remoteStreams = new Map();   // remotePeerId -> MediaStream
+  const remotePeerMeta = new Map();  // remotePeerId -> { peerId, nickname, color, hasVideo }
+  const pendingIceMap = new Map();   // remotePeerId -> RTCIceCandidateInit[]
   let isSyncing = false;
   let isPolling = false;
   let pollTimer = null;
@@ -126,6 +147,34 @@
   const lightboxImage = document.getElementById('lightbox-image');
   const lightboxFilename = document.getElementById('lightbox-filename');
   const lightboxDownload = document.getElementById('lightbox-download');
+
+  // Call UI elements
+  const btnStartVoiceCall = document.getElementById('btn-start-voice-call');
+  const btnStartVideoCall = document.getElementById('btn-start-video-call');
+  const activeCallBanner = document.getElementById('active-call-banner');
+  const activeCallText = document.getElementById('active-call-text');
+  const activeCallJoinActions = document.getElementById('active-call-join-actions');
+  const activeCallReturnActions = document.getElementById('active-call-return-actions');
+  const btnBannerJoinVoice = document.getElementById('btn-banner-join-voice');
+  const btnBannerJoinVideo = document.getElementById('btn-banner-join-video');
+  const btnBannerReturnCall = document.getElementById('btn-banner-return-call');
+  const btnBannerHangup = document.getElementById('btn-banner-hangup');
+  const callOverlay = document.getElementById('call-overlay');
+  const callSubtitle = document.getElementById('call-subtitle');
+  const callGrid = document.getElementById('call-grid');
+  const btnMinimizeCall = document.getElementById('btn-minimize-call');
+  const btnCallMute = document.getElementById('btn-call-mute');
+  const callIconMicOn = document.getElementById('call-icon-mic-on');
+  const callIconMicOff = document.getElementById('call-icon-mic-off');
+  const callMuteLabel = document.getElementById('call-mute-label');
+  const btnCallVideo = document.getElementById('btn-call-video');
+  const callVideoLabel = document.getElementById('call-video-label');
+  const btnCallFlip = document.getElementById('btn-call-flip');
+  const btnCallHangup = document.getElementById('btn-call-hangup');
+  const settingsTurnUrl = document.getElementById('settings-turn-url');
+  const settingsTurnUser = document.getElementById('settings-turn-user');
+  const settingsTurnPass = document.getElementById('settings-turn-pass');
+  const btnSaveTurn = document.getElementById('btn-save-turn');
 
   // Modals
   const participantsModal = document.getElementById('participants-modal');
@@ -679,6 +728,17 @@
       lastSyncedAt = res.lastSyncedAt || lastSyncedAt;
       setConnectionStatus('online', 'Connected');
       renderMessages({ forceScroll: false, newIncomingCount: incomingCount });
+
+      if (!inCall) {
+        coreFetch('/api/v1/call/state', { method: 'GET' })
+          .then(cs => {
+            if (cs && cs.ok) {
+              activeRoomCallPeers = Array.isArray(cs.peers) ? cs.peers : [];
+              updateActiveCallBanner();
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       setConnectionStatus('offline', err.status === 401 ? 'Invalid Key' : 'Reconnecting');
     } finally {
@@ -837,6 +897,7 @@
   }
 
   function leaveChatRoom() {
+    if (inCall) leaveCall();
     inRoom = false;
     stopPolling();
     closeModal('settings-modal');
@@ -1504,6 +1565,520 @@
   }
 
   // ==========================================================================
+  // Voice & Video Call (WebRTC Mesh via Simple Core Signaling)
+  // ==========================================================================
+
+  function getIceServers() {
+    const servers = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' }
+    ];
+    if (settings.turnUrl && settings.turnUrl.trim()) {
+      const turnEntry = { urls: settings.turnUrl.trim() };
+      if (settings.turnUser && settings.turnUser.trim()) turnEntry.username = settings.turnUser.trim();
+      if (settings.turnPass && settings.turnPass.trim()) turnEntry.credential = settings.turnPass.trim();
+      servers.push(turnEntry);
+    }
+    return servers;
+  }
+
+  function formatCallDuration(ms) {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const m = Math.floor(totalSec / 60);
+    const s = String(totalSec % 60).padStart(2, '0');
+    return `${m}:${s}`;
+  }
+
+  function updateActiveCallBanner() {
+    if (!activeCallBanner) return;
+    if (inCall && callMinimized) {
+      activeCallBanner.classList.remove('hidden');
+      activeCallJoinActions.classList.add('hidden');
+      activeCallReturnActions.classList.remove('hidden');
+      const count = 1 + remotePeerMeta.size;
+      const dur = formatCallDuration(Date.now() - callStartTime);
+      activeCallText.textContent = `In Call (${count}) · ${dur}`;
+      return;
+    }
+
+    if (!inCall && activeRoomCallPeers.length > 0) {
+      activeCallBanner.classList.remove('hidden');
+      activeCallJoinActions.classList.remove('hidden');
+      activeCallReturnActions.classList.add('hidden');
+      const names = activeRoomCallPeers.map(p => p.nickname).slice(0, 3).join(', ');
+      const extra = activeRoomCallPeers.length > 3 ? ` +${activeRoomCallPeers.length - 3}` : '';
+      activeCallText.textContent = `Call in progress (${activeRoomCallPeers.length}): ${names}${extra}`;
+      return;
+    }
+
+    activeCallBanner.classList.add('hidden');
+  }
+
+  function updateCallControlsUI() {
+    if (callIconMicOn && callIconMicOff) {
+      callIconMicOn.classList.toggle('hidden', callMicMuted);
+      callIconMicOff.classList.toggle('hidden', !callMicMuted);
+    }
+    if (callMuteLabel) callMuteLabel.textContent = callMicMuted ? 'Unmute' : 'Mute';
+    if (btnCallMute) btnCallMute.classList.toggle('active-off', callMicMuted);
+
+    if (callVideoLabel) callVideoLabel.textContent = callHasVideo ? 'Cam Off' : 'Cam On';
+    if (btnCallVideo) btnCallVideo.classList.toggle('active-off', !callHasVideo);
+    if (btnCallFlip) btnCallFlip.classList.toggle('hidden', !callHasVideo);
+
+    const totalParticipants = 1 + remotePeerMeta.size;
+    const dur = formatCallDuration(Date.now() - callStartTime);
+    if (callSubtitle) {
+      callSubtitle.textContent = `${totalParticipants} in call · ${dur}`;
+    }
+    if (callMinimized) updateActiveCallBanner();
+  }
+
+  function renderCallGrid() {
+    if (!callGrid) return;
+    callGrid.innerHTML = '';
+
+    // 1. Local tile
+    const localTile = document.createElement('div');
+    localTile.className = 'call-tile local';
+    const hasLiveLocalVideo = Boolean(
+      callHasVideo &&
+      localStream &&
+      localStream.getVideoTracks().some(t => t.enabled && t.readyState === 'live')
+    );
+
+    if (hasLiveLocalVideo) {
+      const vid = document.createElement('video');
+      vid.autoplay = true;
+      vid.playsInline = true;
+      vid.muted = true;
+      if (currentFacingMode === 'user') vid.className = 'mirrored';
+      vid.srcObject = localStream;
+      localTile.appendChild(vid);
+    } else {
+      const avWrap = document.createElement('div');
+      avWrap.className = 'call-tile-avatar';
+      avWrap.innerHTML = `<div class="avatar-circle" style="background-color:${escapeHtml(getNicknameColor(config.nickname))}">${escapeHtml(getInitials(config.nickname))}</div>`;
+      localTile.appendChild(avWrap);
+    }
+
+    const localLabel = document.createElement('span');
+    localLabel.className = 'call-tile-label';
+    localLabel.textContent = `${config.nickname} (You)${callMicMuted ? ' · Muted' : ''}`;
+    localTile.appendChild(localLabel);
+    callGrid.appendChild(localTile);
+
+    // 2. Remote peer tiles
+    for (const [remoteId, meta] of remotePeerMeta.entries()) {
+      const tile = document.createElement('div');
+      tile.className = 'call-tile remote';
+      const stream = remoteStreams.get(remoteId);
+      const hasLiveRemoteVideo = Boolean(
+        meta.hasVideo &&
+        stream &&
+        stream.getVideoTracks().some(t => t.readyState === 'live')
+      );
+
+      if (stream) {
+        const mediaEl = document.createElement(hasLiveRemoteVideo ? 'video' : 'audio');
+        mediaEl.autoplay = true;
+        mediaEl.playsInline = true;
+        mediaEl.srcObject = stream;
+        if (!hasLiveRemoteVideo) {
+          mediaEl.className = 'hidden';
+        }
+        tile.appendChild(mediaEl);
+        mediaEl.play().catch(() => {});
+      }
+
+      if (!hasLiveRemoteVideo) {
+        const avWrap = document.createElement('div');
+        avWrap.className = 'call-tile-avatar';
+        avWrap.innerHTML = `<div class="avatar-circle" style="background-color:${escapeHtml(meta.color || getNicknameColor(meta.nickname))}">${escapeHtml(getInitials(meta.nickname))}</div>`;
+        tile.appendChild(avWrap);
+      }
+
+      const label = document.createElement('span');
+      label.className = 'call-tile-label';
+      label.textContent = meta.nickname || 'Guest';
+      tile.appendChild(label);
+      callGrid.appendChild(tile);
+    }
+
+    updateCallControlsUI();
+  }
+
+  async function sendCallSignal(toPeerId, type, payload = {}) {
+    if (!inCall || !callPeerId) return;
+    try {
+      await coreFetch('/api/v1/call/signal', {
+        method: 'POST',
+        body: {
+          fromPeerId: callPeerId,
+          fromName: config.nickname,
+          toPeerId,
+          type,
+          payload
+        }
+      });
+    } catch (e) {}
+  }
+
+  function closePeerConnection(remoteId) {
+    const pc = peerConnections.get(remoteId);
+    if (pc) {
+      try { pc.onicecandidate = null; pc.ontrack = null; pc.close(); } catch (e) {}
+      peerConnections.delete(remoteId);
+    }
+    remoteStreams.delete(remoteId);
+    remotePeerMeta.delete(remoteId);
+    pendingIceMap.delete(remoteId);
+  }
+
+  function ensurePeerConnection(remoteId) {
+    if (peerConnections.has(remoteId)) return peerConnections.get(remoteId);
+
+    const pc = new RTCPeerConnection({ iceServers: getIceServers() });
+    peerConnections.set(remoteId, pc);
+
+    if (localStream) {
+      for (const track of localStream.getTracks()) {
+        pc.addTrack(track, localStream);
+      }
+    }
+
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate) {
+        sendCallSignal(remoteId, 'ice', { candidate: ev.candidate.toJSON() });
+      }
+    };
+
+    pc.ontrack = (ev) => {
+      let stream = ev.streams && ev.streams[0];
+      if (!stream) {
+        stream = remoteStreams.get(remoteId) || new MediaStream();
+        stream.addTrack(ev.track);
+      }
+      remoteStreams.set(remoteId, stream);
+      ev.track.onmute = () => renderCallGrid();
+      ev.track.onunmute = () => renderCallGrid();
+      renderCallGrid();
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        if (remotePeerMeta.has(remoteId) && pc.connectionState === 'failed') {
+          try { pc.restartIce(); } catch (e) {}
+        }
+      }
+    };
+
+    return pc;
+  }
+
+  async function createAndSendOffer(remoteId) {
+    const pc = ensurePeerConnection(remoteId);
+    const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
+    await pc.setLocalDescription(offer);
+    await sendCallSignal(remoteId, 'offer', { sdp: pc.localDescription.toJSON() });
+  }
+
+  async function handleIncomingCallSignal(sig) {
+    if (!inCall || !sig || !sig.fromPeerId || sig.fromPeerId === callPeerId) return;
+    const remoteId = sig.fromPeerId;
+
+    if (sig.type === 'bye') {
+      closePeerConnection(remoteId);
+      renderCallGrid();
+      return;
+    }
+
+    if (sig.type === 'media-state') {
+      const meta = remotePeerMeta.get(remoteId);
+      if (meta && sig.payload && typeof sig.payload.hasVideo === 'boolean') {
+        meta.hasVideo = sig.payload.hasVideo;
+        renderCallGrid();
+      }
+      return;
+    }
+
+    const pc = ensurePeerConnection(remoteId);
+
+    if (sig.type === 'offer' && sig.payload && sig.payload.sdp) {
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(sig.payload.sdp));
+        const queued = pendingIceMap.get(remoteId) || [];
+        pendingIceMap.delete(remoteId);
+        for (const c of queued) {
+          await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+        }
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        await sendCallSignal(remoteId, 'answer', { sdp: pc.localDescription.toJSON() });
+      } catch (err) {
+        console.warn('[Simple Call] Offer error:', err);
+      }
+      return;
+    }
+
+    if (sig.type === 'answer' && sig.payload && sig.payload.sdp) {
+      try {
+        if (pc.signalingState === 'have-local-offer') {
+          await pc.setRemoteDescription(new RTCSessionDescription(sig.payload.sdp));
+          const queued = pendingIceMap.get(remoteId) || [];
+          pendingIceMap.delete(remoteId);
+          for (const c of queued) {
+            await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+          }
+        }
+      } catch (err) {
+        console.warn('[Simple Call] Answer error:', err);
+      }
+      return;
+    }
+
+    if (sig.type === 'ice' && sig.payload && sig.payload.candidate) {
+      if (pc.remoteDescription && pc.remoteDescription.type) {
+        await pc.addIceCandidate(new RTCIceCandidate(sig.payload.candidate)).catch(() => {});
+      } else {
+        const list = pendingIceMap.get(remoteId) || [];
+        list.push(sig.payload.candidate);
+        pendingIceMap.set(remoteId, list);
+      }
+    }
+  }
+
+  async function pollCallSignaling() {
+    if (!inCall || isCallPolling) return;
+    isCallPolling = true;
+    try {
+      const res = await coreFetch(`/api/v1/call/poll?peerId=${encodeURIComponent(callPeerId)}`, { method: 'GET' });
+      if (!res || !res.ok) return;
+
+      const serverPeers = Array.isArray(res.peers) ? res.peers : [];
+      activeRoomCallPeers = serverPeers;
+      const serverIds = new Set(serverPeers.map(p => p.peerId));
+
+      // Remove departed peers
+      let gridChanged = false;
+      for (const existingId of Array.from(remotePeerMeta.keys())) {
+        if (!serverIds.has(existingId)) {
+          closePeerConnection(existingId);
+          gridChanged = true;
+        }
+      }
+
+      // Add new peers & initiate offer deterministically (smaller peerId offers)
+      for (const p of serverPeers) {
+        if (p.peerId === callPeerId) continue;
+        const isNew = !remotePeerMeta.has(p.peerId);
+        const prevVideo = remotePeerMeta.get(p.peerId)?.hasVideo;
+        remotePeerMeta.set(p.peerId, p);
+        if (isNew || prevVideo !== p.hasVideo) gridChanged = true;
+
+        if (!peerConnections.has(p.peerId)) {
+          ensurePeerConnection(p.peerId);
+          if (callPeerId < p.peerId) {
+            await createAndSendOffer(p.peerId);
+          }
+        }
+      }
+
+      // Process incoming signals
+      const signals = Array.isArray(res.signals) ? res.signals : [];
+      for (const sig of signals) {
+        await handleIncomingCallSignal(sig);
+      }
+
+      if (gridChanged) renderCallGrid();
+    } catch (err) {
+      // transient network hiccup; next poll retries
+    } finally {
+      isCallPolling = false;
+    }
+  }
+
+  async function startOrJoinCall(withVideo = false) {
+    if (inCall) {
+      callMinimized = false;
+      callOverlay.classList.remove('hidden');
+      updateActiveCallBanner();
+      return;
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof RTCPeerConnection === 'undefined') {
+      showToast('Voice/Video calls require HTTPS (or the Android APK) with WebRTC support.', 4000);
+      return;
+    }
+
+    try {
+      localStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: withVideo ? { facingMode: currentFacingMode, width: { ideal: 1280 }, height: { ideal: 720 } } : false
+      });
+    } catch (err) {
+      showToast(`Could not access ${withVideo ? 'camera/microphone' : 'microphone'}: ${err.message}`, 4000);
+      return;
+    }
+
+    inCall = true;
+    callMinimized = false;
+    callHasVideo = withVideo;
+    callMicMuted = false;
+    callStartTime = Date.now();
+    callPeerId = `peer_${getOrCreateDeviceId()}_${Date.now().toString(36)}`;
+
+    callOverlay.classList.remove('hidden');
+    updateActiveCallBanner();
+    renderCallGrid();
+
+    try {
+      await coreFetch('/api/v1/call/join', {
+        method: 'POST',
+        body: {
+          peerId: callPeerId,
+          nickname: config.nickname,
+          color: getNicknameColor(config.nickname),
+          hasVideo: callHasVideo
+        }
+      });
+    } catch (err) {
+      showToast(`Failed to join call: ${err.message}`);
+      leaveCall();
+      return;
+    }
+
+    clearInterval(callDurationTimer);
+    callDurationTimer = setInterval(updateCallControlsUI, 1000);
+
+    clearInterval(callPollTimer);
+    callPollTimer = setInterval(pollCallSignaling, 650);
+    pollCallSignaling();
+  }
+
+  function toggleCallMute() {
+    if (!localStream) return;
+    callMicMuted = !callMicMuted;
+    localStream.getAudioTracks().forEach(t => { t.enabled = !callMicMuted; });
+    renderCallGrid();
+  }
+
+  async function toggleCallVideo() {
+    if (!inCall || !localStream) return;
+
+    const existingVideoTracks = localStream.getVideoTracks();
+    if (callHasVideo) {
+      callHasVideo = false;
+      existingVideoTracks.forEach(t => { t.enabled = false; });
+      await sendCallSignal('*', 'media-state', { hasVideo: false });
+      renderCallGrid();
+      return;
+    }
+
+    // Turning camera ON
+    if (existingVideoTracks.length > 0 && existingVideoTracks[0].readyState === 'live') {
+      callHasVideo = true;
+      existingVideoTracks.forEach(t => { t.enabled = true; });
+      await sendCallSignal('*', 'media-state', { hasVideo: true });
+      renderCallGrid();
+      return;
+    }
+
+    // Started voice-only: acquire camera track now and renegotiate
+    try {
+      const camStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: currentFacingMode, width: { ideal: 1280 }, height: { ideal: 720 } }
+      });
+      const newVideoTrack = camStream.getVideoTracks()[0];
+      if (!newVideoTrack) return;
+      localStream.addTrack(newVideoTrack);
+      callHasVideo = true;
+
+      for (const [remoteId, pc] of peerConnections.entries()) {
+        const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+        if (sender) {
+          await sender.replaceTrack(newVideoTrack);
+        } else {
+          pc.addTrack(newVideoTrack, localStream);
+          await createAndSendOffer(remoteId);
+        }
+      }
+
+      await sendCallSignal('*', 'media-state', { hasVideo: true });
+      renderCallGrid();
+    } catch (err) {
+      showToast(`Camera unavailable: ${err.message}`);
+    }
+  }
+
+  async function flipCallCamera() {
+    if (!inCall || !callHasVideo || !localStream) return;
+    const nextMode = currentFacingMode === 'user' ? 'environment' : 'user';
+    try {
+      const oldTracks = localStream.getVideoTracks();
+      oldTracks.forEach(t => t.stop());
+
+      const newStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: nextMode, width: { ideal: 1280 }, height: { ideal: 720 } }
+      });
+      const newTrack = newStream.getVideoTracks()[0];
+      if (!newTrack) return;
+
+      oldTracks.forEach(t => localStream.removeTrack(t));
+      localStream.addTrack(newTrack);
+      currentFacingMode = nextMode;
+
+      for (const pc of peerConnections.values()) {
+        const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+        if (sender) {
+          await sender.replaceTrack(newTrack);
+        }
+      }
+      renderCallGrid();
+    } catch (err) {
+      showToast('Could not switch camera.');
+    }
+  }
+
+  function leaveCall() {
+    const leavingPeerId = callPeerId;
+    inCall = false;
+    callMinimized = false;
+    callPeerId = '';
+    clearInterval(callPollTimer);
+    callPollTimer = null;
+    clearInterval(callDurationTimer);
+    callDurationTimer = null;
+
+    for (const remoteId of Array.from(peerConnections.keys())) {
+      closePeerConnection(remoteId);
+    }
+
+    if (localStream) {
+      localStream.getTracks().forEach(t => t.stop());
+      localStream = null;
+    }
+
+    callOverlay.classList.add('hidden');
+    if (callGrid) callGrid.innerHTML = '';
+
+    if (leavingPeerId) {
+      coreFetch('/api/v1/call/leave', {
+        method: 'POST',
+        body: { peerId: leavingPeerId }
+      })
+        .then(res => {
+          if (res && res.ok) {
+            activeRoomCallPeers = Array.isArray(res.peers) ? res.peers : [];
+            updateActiveCallBanner();
+          }
+        })
+        .catch(() => {});
+    }
+    updateActiveCallBanner();
+  }
+
+  // ==========================================================================
   // Event Listeners
   // ==========================================================================
 
@@ -1600,8 +2175,62 @@
       settingsServerUrl.value = config.serverUrl;
       settingsSyncKey.value = config.syncKey;
       settingsThemeSelect.value = settings.theme;
+      if (settingsTurnUrl) settingsTurnUrl.value = settings.turnUrl || '';
+      if (settingsTurnUser) settingsTurnUser.value = settings.turnUser || '';
+      if (settingsTurnPass) settingsTurnPass.value = settings.turnPass || '';
       updateHeaderMeta();
       openModal('settings-modal');
+    });
+
+    if (btnSaveTurn) {
+      btnSaveTurn.addEventListener('click', () => {
+        settings.turnUrl = (settingsTurnUrl.value || '').trim();
+        settings.turnUser = (settingsTurnUser.value || '').trim();
+        settings.turnPass = (settingsTurnPass.value || '').trim();
+        saveSettings();
+        showToast(settings.turnUrl ? 'TURN server saved for calls' : 'TURN cleared (using default STUN)');
+      });
+    }
+
+    // Call controls
+    if (btnStartVoiceCall) btnStartVoiceCall.addEventListener('click', () => startOrJoinCall(false));
+    if (btnStartVideoCall) btnStartVideoCall.addEventListener('click', () => startOrJoinCall(true));
+    if (btnBannerJoinVoice) btnBannerJoinVoice.addEventListener('click', () => startOrJoinCall(false));
+    if (btnBannerJoinVideo) btnBannerJoinVideo.addEventListener('click', () => startOrJoinCall(true));
+    if (btnBannerReturnCall) {
+      btnBannerReturnCall.addEventListener('click', () => {
+        callMinimized = false;
+        callOverlay.classList.remove('hidden');
+        updateActiveCallBanner();
+      });
+    }
+    if (btnBannerHangup) btnBannerHangup.addEventListener('click', leaveCall);
+    if (btnMinimizeCall) {
+      btnMinimizeCall.addEventListener('click', () => {
+        callMinimized = true;
+        callOverlay.classList.add('hidden');
+        updateActiveCallBanner();
+      });
+    }
+    if (btnCallMute) btnCallMute.addEventListener('click', toggleCallMute);
+    if (btnCallVideo) btnCallVideo.addEventListener('click', toggleCallVideo);
+    if (btnCallFlip) btnCallFlip.addEventListener('click', flipCallCamera);
+    if (btnCallHangup) btnCallHangup.addEventListener('click', leaveCall);
+
+    window.addEventListener('beforeunload', () => {
+      if (inCall && callPeerId) {
+        const baseUrl = normalizeServerUrl(config.serverUrl);
+        if (baseUrl) {
+          try {
+            fetch(`${baseUrl}/api/v1/call/leave?key=${encodeURIComponent(config.syncKey || '')}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ peerId: callPeerId }),
+              keepalive: true
+            });
+          } catch (e) {}
+        }
+      }
     });
 
     // Settings actions

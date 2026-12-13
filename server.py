@@ -52,6 +52,10 @@ auth_lock = threading.Lock()
 TOMBSTONE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000  # 30 days
 MAX_SYNC_LOGS = 100
 MAX_BACKUPS = 10
+CALL_PEER_TTL_MS = 15000
+call_peers = {}    # peerId -> { peerId, nickname, color, hasVideo, joinedAt, lastSeenAt }
+call_signals = {}  # targetPeerId -> list of signal dicts
+call_lock = threading.Lock()
 SERVER_START_TIME = int(time.time() * 1000)
 FX_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000  # Daily automatic FX refresh
 FX_CHECK_INTERVAL_SEC = 60 * 60  # Check every hour if 24h elapsed
@@ -778,6 +782,29 @@ def timing_safe_key_match(provided: str, expected: str) -> bool:
     return hmac.compare_digest(digest_a, digest_b)
 
 
+def prune_stale_call_peers():
+    cutoff = now_ms() - CALL_PEER_TTL_MS
+    stale_ids = [pid for pid, p in call_peers.items() if (p.get("lastSeenAt") or 0) < cutoff]
+    for pid in stale_ids:
+        peer = call_peers.pop(pid, None)
+        call_signals.pop(pid, None)
+        for other_id, inbox in call_signals.items():
+            if other_id != pid:
+                inbox.append({
+                    "id": f"sig_{now_ms()}_{rand_suffix(4)}",
+                    "fromPeerId": pid,
+                    "fromName": (peer or {}).get("nickname", "Guest"),
+                    "type": "bye",
+                    "payload": {},
+                    "ts": now_ms(),
+                })
+
+
+def get_active_call_peers_list() -> list:
+    prune_stale_call_peers()
+    return sorted(call_peers.values(), key=lambda p: p.get("joinedAt", 0))
+
+
 class SimpleCoreHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         # Clean concise request logs
@@ -794,7 +821,7 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Permissions-Policy", "camera=(), microphone=(self), geolocation=()")
+        self.send_header("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()")
         if IS_TLS_ENABLED:
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         if is_api:
@@ -1068,6 +1095,103 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(data)
                 return
+
+        # 0b. WebRTC Call Signaling Endpoints (In-Memory, Zero-Dependency)
+        if pathname == "/api/v1/call/state" and method == "GET":
+            with call_lock:
+                peers = get_active_call_peers_list()
+            self._send_json(200, {"ok": True, "active": len(peers) > 0, "peers": peers})
+            return
+
+        if pathname == "/api/v1/call/join" and method == "POST":
+            peer_id = str(body.get("peerId") or "").strip()[:64]
+            if not peer_id:
+                self._send_json(400, {"ok": False, "error": "peerId is required"})
+                return
+            ts = now_ms()
+            with call_lock:
+                existing = call_peers.get(peer_id)
+                call_peers[peer_id] = {
+                    "peerId": peer_id,
+                    "nickname": str(body.get("nickname") or "Guest").strip()[:32] or "Guest",
+                    "color": str(body.get("color") or "#10b981").strip()[:20],
+                    "hasVideo": bool(body.get("hasVideo")),
+                    "joinedAt": existing["joinedAt"] if existing else ts,
+                    "lastSeenAt": ts,
+                }
+                call_signals.setdefault(peer_id, [])
+                peers = get_active_call_peers_list()
+            self._send_json(200, {"ok": True, "active": len(peers) > 0, "peers": peers})
+            return
+
+        if pathname == "/api/v1/call/leave" and method == "POST":
+            peer_id = str(body.get("peerId") or "").strip()[:64]
+            with call_lock:
+                if peer_id and peer_id in call_peers:
+                    leaving = call_peers.pop(peer_id, None)
+                    call_signals.pop(peer_id, None)
+                    for other_id, inbox in call_signals.items():
+                        if other_id != peer_id:
+                            inbox.append({
+                                "id": f"sig_{now_ms()}_{rand_suffix(4)}",
+                                "fromPeerId": peer_id,
+                                "fromName": (leaving or {}).get("nickname", "Guest"),
+                                "type": "bye",
+                                "payload": {},
+                                "ts": now_ms(),
+                            })
+                peers = get_active_call_peers_list()
+            self._send_json(200, {"ok": True, "active": len(peers) > 0, "peers": peers})
+            return
+
+        if pathname == "/api/v1/call/signal" and method == "POST":
+            from_id = str(body.get("fromPeerId") or "").strip()[:64]
+            to_id = str(body.get("toPeerId") or "").strip()[:64]
+            sig_type = str(body.get("type") or "").strip()[:32]
+            if not from_id or not to_id or not sig_type:
+                self._send_json(400, {"ok": False, "error": "fromPeerId, toPeerId, and type are required"})
+                return
+            ts = now_ms()
+            payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
+            with call_lock:
+                sender = call_peers.get(from_id)
+                if sender:
+                    sender["lastSeenAt"] = ts
+                    if sig_type == "media-state" and isinstance(payload.get("hasVideo"), bool):
+                        sender["hasVideo"] = payload["hasVideo"]
+                sig_obj = {
+                    "id": f"sig_{ts}_{rand_suffix(4)}",
+                    "fromPeerId": from_id,
+                    "fromName": str(body.get("fromName") or (sender or {}).get("nickname") or "Guest")[:32],
+                    "type": sig_type,
+                    "payload": payload,
+                    "ts": ts,
+                }
+                if to_id == "*":
+                    for pid, inbox in call_signals.items():
+                        if pid != from_id:
+                            inbox.append(sig_obj)
+                            if len(inbox) > 200:
+                                del inbox[:-200]
+                else:
+                    inbox = call_signals.setdefault(to_id, [])
+                    inbox.append(sig_obj)
+                    if len(inbox) > 200:
+                        del inbox[:-200]
+            self._send_json(200, {"ok": True})
+            return
+
+        if pathname == "/api/v1/call/poll" and method == "GET":
+            peer_id = str((query_params.get("peerId") or [""])[0]).strip()[:64]
+            with call_lock:
+                if peer_id and peer_id in call_peers:
+                    call_peers[peer_id]["lastSeenAt"] = now_ms()
+                peers = get_active_call_peers_list()
+                signals = list(call_signals.get(peer_id, []))
+                if peer_id in call_signals:
+                    call_signals[peer_id] = []
+            self._send_json(200, {"ok": True, "active": len(peers) > 0, "peers": peers, "signals": signals})
+            return
 
         # 1. Server Info
         if pathname == "/api/v1/info" and method == "GET":
