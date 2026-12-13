@@ -1924,3 +1924,236 @@ body {
 [data-theme="dark"] .about-support-btn {
   color: #fbbf24;
 }
+
+/* ==========================================================================
+   SIMPLE SERIES HUB LANDING PAGE & DECLUTTERED SHOPPING VIEW
+   ========================================================================== */
+
+.hub-stats-grid {
+  margin-bottom: 18px;
+}
+
+.hub-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(300px, 0.95fr);
+  gap: 18px;
+  align-items: start;
+}
+
+@media (max-width: 920px) {
+  .hub-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.hub-apps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hub-app-card {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.hub-app-card.is-active {
+  border-color: var(--accent-border);
+}
+
+.hub-app-card:hover {
+  box-shadow: var(--shadow-sm);
+}
+
+.hub-app-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.hub-app-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.hub-app-title-wrap {
+  min-width: 0;
+  flex: 1;
+}
+
+.hub-app-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 2px;
+}
+
+.hub-app-title-row h3 {
+  font-size: 1rem;
+  margin: 0;
+}
+
+.hub-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+}
+
+.hub-status-pill.active {
+  background: var(--accent-light);
+  color: var(--accent-color);
+  border: 1px solid var(--accent-border);
+}
+
+.hub-status-pill.idle {
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  border: 1px solid var(--border-color);
+}
+
+.hub-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-color);
+}
+
+.hub-app-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.hub-app-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.hub-app-telemetry {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.hub-store-links {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.store-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  text-decoration: none;
+  transition: all 0.15s ease;
+}
+
+.store-pill.android:hover,
+.store-pill.ios:hover {
+  border-color: var(--accent-color);
+  color: var(--accent-color);
+  background: var(--accent-light);
+}
+
+.store-pill.disabled {
+  color: var(--text-muted);
+  opacity: 0.7;
+  cursor: default;
+}
+
+.cred-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.cred-app-select {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  outline: none;
+  cursor: pointer;
+}
+
+.cred-app-select:focus {
+  border-color: var(--accent-color);
+}
+
+.hub-tools-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hub-tools-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.hub-tools-row .btn {
+  justify-content: center;
+  border: 1px solid var(--border-color);
+}
+
+/* Clean Centered Shopping List Tab */
+.shopping-centered-wrap {
+  max-width: 680px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.shopping-json-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+}
+
+.shopping-json-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}

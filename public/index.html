@@ -95,48 +95,13 @@
         </button>
       </section>
 
-      <!-- Top Metrics Row -->
-      <section class="stats-grid">
-        <div class="stat-card">
-          <div class="stat-icon emerald">🛒</div>
-          <div class="stat-info">
-            <span class="stat-label">Shopping List Items</span>
-            <strong class="stat-value" id="stat-shopping-count">0</strong>
-            <span class="stat-sub" id="stat-shopping-sub">0 to buy &bull; 0 crossed</span>
-          </div>
-        </div>
-
-        <div class="stat-card">
-          <div class="stat-icon blue">📱</div>
-          <div class="stat-info">
-            <span class="stat-label">Synced Devices</span>
-            <strong class="stat-value" id="stat-devices-count">0</strong>
-            <span class="stat-sub" id="stat-last-sync">Ready to pair</span>
-          </div>
-        </div>
-
-        <div class="stat-card">
-          <div class="stat-icon purple">🔄</div>
-          <div class="stat-info">
-            <span class="stat-label">Total Sync Operations</span>
-            <strong class="stat-value" id="stat-total-syncs">0</strong>
-            <span class="stat-sub" id="stat-tombstones">0 deletion tombstones tracked</span>
-          </div>
-        </div>
-
-        <div class="stat-card">
-          <div class="stat-icon amber">💾</div>
-          <div class="stat-info">
-            <span class="stat-label">TrueNAS Storage</span>
-            <strong class="stat-value" id="stat-db-size">0 KB</strong>
-            <span class="stat-sub" id="stat-uptime">Uptime: Just started</span>
-          </div>
-        </div>
-      </section>
-
       <!-- Navigation Tabs -->
       <nav class="nav-tabs" aria-label="Dashboard sections">
-        <button type="button" class="nav-tab active" data-tab="tab-shopping">
+        <button type="button" class="nav-tab active" data-tab="tab-apps">
+          <span>🏠 Simple Series Hub</span>
+          <span class="tab-pill" id="tab-pill-apps">0</span>
+        </button>
+        <button type="button" class="nav-tab" data-tab="tab-shopping">
           <span>🛒 Shopping List</span>
           <span class="tab-pill" id="tab-pill-shopping">0</span>
         </button>
@@ -148,22 +113,145 @@
           <span>💬 Common Chat</span>
           <span class="tab-pill" id="tab-pill-chat">0</span>
         </button>
-        <button type="button" class="nav-tab" data-tab="tab-apps">
-          <span>📦 Simple Series Hub</span>
-        </button>
         <button type="button" class="nav-tab" data-tab="tab-devices">
-          <span>📱 Devices &amp; Sync Log</span>
+          <span>📱 Devices &amp; Log</span>
           <span class="tab-pill" id="tab-pill-devices">0</span>
         </button>
         <button type="button" class="nav-tab" data-tab="tab-settings">
-          <span>⚙️ TrueNAS &amp; Settings</span>
+          <span>⚙️ Settings</span>
         </button>
       </nav>
 
-      <!-- TAB 1: Live Shopping List Manager (Matches Simple Shopping List App UI) -->
-      <section id="tab-shopping" class="tab-panel active">
-        <div class="panel-grid-two">
-          <!-- Left: App-Style Shopping List Card -->
+      <!-- TAB 1 (DEFAULT LANDING): Simple Series Hub & Quick Connection -->
+      <section id="tab-apps" class="tab-panel active">
+        <!-- Compact Server Overview Strip -->
+        <section class="stats-grid hub-stats-grid">
+          <div class="stat-card">
+            <div class="stat-icon emerald">📦</div>
+            <div class="stat-info">
+              <span class="stat-label">Active Apps</span>
+              <strong class="stat-value" id="stat-active-apps">0 / 3</strong>
+              <span class="stat-sub" id="stat-active-apps-sub">Simple Series suite</span>
+            </div>
+          </div>
+
+          <div class="stat-card">
+            <div class="stat-icon blue">📱</div>
+            <div class="stat-info">
+              <span class="stat-label">Synced Devices</span>
+              <strong class="stat-value" id="stat-devices-count">0</strong>
+              <span class="stat-sub" id="stat-last-sync">Ready to pair</span>
+            </div>
+          </div>
+
+          <div class="stat-card">
+            <div class="stat-icon purple">🔄</div>
+            <div class="stat-info">
+              <span class="stat-label">Total Syncs</span>
+              <strong class="stat-value" id="stat-total-syncs">0</strong>
+              <span class="stat-sub" id="stat-tombstones">0 tombstones tracked</span>
+            </div>
+          </div>
+
+          <div class="stat-card">
+            <div class="stat-icon amber">💾</div>
+            <div class="stat-info">
+              <span class="stat-label">Server Storage</span>
+              <strong class="stat-value" id="stat-db-size">0 KB</strong>
+              <span class="stat-sub" id="stat-uptime">Uptime: Just started</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Main Hub 2-Column Grid: Left = Apps & Downloads, Right = Connection & Pairing -->
+        <div class="hub-layout">
+          <div class="hub-main-col">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Your Simple Series Apps</h2>
+                  <p class="card-subtitle">Apps connected to this Simple Core hub, with direct mobile download links</p>
+                </div>
+              </div>
+              <div id="apps-hub-grid" class="hub-apps-list"></div>
+            </div>
+          </div>
+
+          <div class="hub-side-col side-stack">
+            <!-- Quick Connection Details (Moved from Shopping Tab) -->
+            <div class="card highlight-card">
+              <div class="card-header">
+                <div>
+                  <h3>Quick Connection Details</h3>
+                  <p class="card-subtitle">Enter these in any Simple Series app or scan the QR code</p>
+                </div>
+              </div>
+              <div class="credential-box">
+                <div class="cred-row">
+                  <span class="cred-label">Server URL</span>
+                  <div class="cred-value-wrap">
+                    <code id="quick-server-url">http://localhost:3080</code>
+                    <button type="button" class="btn-copy" data-copy-target="quick-server-url">Copy</button>
+                  </div>
+                </div>
+                <div class="cred-row">
+                  <div class="cred-label-row">
+                    <span class="cred-label" style="margin-bottom:0;">Sync Endpoint</span>
+                    <select id="quick-endpoint-app-select" class="cred-app-select" aria-label="Choose app endpoint">
+                      <option value="shopping-list">Shopping List</option>
+                      <option value="budget-tracker">Budget Tracker</option>
+                      <option value="simple-chat">Simple Chat</option>
+                    </select>
+                  </div>
+                  <div class="cred-value-wrap">
+                    <code id="quick-sync-endpoint">http://localhost:3080/api/v1/sync/shopping-list</code>
+                    <button type="button" class="btn-copy" data-copy-target="quick-sync-endpoint">Copy</button>
+                  </div>
+                </div>
+                <div class="cred-row">
+                  <span class="cred-label">Sync Key / Passcode</span>
+                  <div class="cred-value-wrap">
+                    <code id="quick-sync-key" class="masked-secret">••••••••••••</code>
+                    <div style="display:flex; gap:4px; flex-shrink:0;">
+                      <button type="button" id="btn-toggle-key-vis" class="btn-copy">Show</button>
+                      <button type="button" id="btn-copy-sync-key" class="btn-copy">Copy</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="card-footer-actions">
+                <button type="button" id="btn-show-qr-inline" class="btn btn-primary btn-full">
+                  📱 Show Phone Pairing QR Code
+                </button>
+              </div>
+            </div>
+
+            <!-- Connection & Sync Utilities -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3>Connection Tools</h3>
+                  <p class="card-subtitle">Verify syncing or manage connected devices</p>
+                </div>
+              </div>
+              <div class="hub-tools-stack">
+                <button type="button" id="btn-simulate-phone-sync" class="btn btn-secondary btn-full">
+                  ⚡ Run Sync Test
+                </button>
+                <div class="hub-tools-row">
+                  <button type="button" class="btn btn-ghost btn-sm hub-nav-jump" data-jump-tab="tab-devices">📱 Devices &amp; Log</button>
+                  <button type="button" class="btn btn-ghost btn-sm hub-nav-jump" data-jump-tab="tab-settings">🔐 Sync Key &amp; Backup</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: Live Shopping List Manager (Clean & Focused) -->
+      <section id="tab-shopping" class="tab-panel">
+        <div class="shopping-centered-wrap">
+          <!-- App-Style Shopping List Card -->
           <div class="card ssl-app-card">
             <!-- App Header -->
             <div class="ssl-header">
@@ -283,78 +371,20 @@
             </div>
           </div>
 
-          <!-- Right: Quick Connection & Sync Simulator -->
-          <div class="side-stack">
-            <div class="card highlight-card">
-              <div class="card-header">
-                <div>
-                  <h3>Quick Connection Details</h3>
-                  <p class="card-subtitle">Use these details in your Simple Series mobile apps</p>
-                </div>
-              </div>
-              <div class="credential-box">
-                <div class="cred-row">
-                  <span class="cred-label">Server URL</span>
-                  <div class="cred-value-wrap">
-                    <code id="quick-server-url">http://localhost:3080</code>
-                    <button type="button" class="btn-copy" data-copy-target="quick-server-url">Copy</button>
-                  </div>
-                </div>
-                <div class="cred-row">
-                  <span class="cred-label">Sync Endpoint</span>
-                  <div class="cred-value-wrap">
-                    <code id="quick-sync-endpoint">http://localhost:3080/api/v1/sync/shopping-list</code>
-                    <button type="button" class="btn-copy" data-copy-target="quick-sync-endpoint">Copy</button>
-                  </div>
-                </div>
-                <div class="cred-row">
-                  <span class="cred-label">Sync Key / Passcode</span>
-                  <div class="cred-value-wrap">
-                    <code id="quick-sync-key" class="masked-secret">••••••••••••</code>
-                    <button type="button" id="btn-toggle-key-vis" class="btn-copy">Show</button>
-                    <button type="button" id="btn-copy-sync-key" class="btn-copy">Copy</button>
-                  </div>
-                </div>
-              </div>
-              <div class="card-footer-actions">
-                <button type="button" id="btn-show-qr-inline" class="btn btn-secondary btn-full">
-                  📱 Show Phone Pairing QR Code
-                </button>
-              </div>
+          <!-- Compact JSON Backup Bar -->
+          <div class="card shopping-json-bar">
+            <div class="shopping-json-info">
+              <strong>List Backup (JSON)</strong>
+              <span class="card-subtitle">Import or export Simple Shopping List JSON backups</span>
             </div>
-
-            <!-- Import / Export Shopping List Backup Card -->
-            <div class="card">
-              <div class="card-header">
-                <div>
-                  <h3>Import / Export List JSON</h3>
-                  <p class="card-subtitle">Compatible with Simple Shopping List backup files</p>
-                </div>
-              </div>
-              <p class="text-muted-sm">Have an existing <code>shopping-list.json</code> backup from your phone? Import it here to seed your self-hosted database.</p>
-              <div class="btn-row-wrap">
-                <button type="button" id="btn-export-shopping-json" class="btn btn-secondary">
-                  ⬇️ Export Shopping JSON
-                </button>
-                <label class="btn btn-secondary file-label">
-                  ⬆️ Import Shopping JSON
-                  <input type="file" id="input-import-shopping-json" accept=".json,application/json" hidden />
-                </label>
-              </div>
-            </div>
-
-            <!-- Multi-Device Sync Test Simulator -->
-            <div class="card">
-              <div class="card-header">
-                <div>
-                  <h3>Test Multi-Device Merge</h3>
-                  <p class="card-subtitle">Simulate a phone syncing with Simple Core</p>
-                </div>
-              </div>
-              <p class="text-muted-sm">Click below to simulate a remote phone pushing a timestamped sync payload to <code>POST /api/v1/sync/shopping-list</code>.</p>
-              <button type="button" id="btn-simulate-phone-sync" class="btn btn-secondary btn-full">
-                ⚡ Simulate Phone Sync Test
+            <div class="btn-row-wrap">
+              <button type="button" id="btn-export-shopping-json" class="btn btn-secondary btn-sm">
+                ⬇️ Export JSON
               </button>
+              <label class="btn btn-secondary btn-sm file-label">
+                ⬆️ Import JSON
+                <input type="file" id="input-import-shopping-json" accept=".json,application/json" hidden />
+              </label>
             </div>
           </div>
         </div>
@@ -623,20 +653,7 @@
         </div>
       </section>
 
-      <!-- TAB 3: Simple Series Apps Hub -->
-      <section id="tab-apps" class="tab-panel">
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2>Simple Series Application Hub</h2>
-              <p class="card-subtitle">Simple Core is built as a unified multi-app hub. Every Simple Series app gets its own isolated conflict-free dataset namespace.</p>
-            </div>
-          </div>
-          <div id="apps-hub-grid" class="apps-grid"></div>
-        </div>
-      </section>
-
-      <!-- TAB 3: Connected Devices & Sync Activity Log -->
+      <!-- TAB 4: Connected Devices & Sync Activity Log -->
       <section id="tab-devices" class="tab-panel">
         <div class="panel-grid-two">
           <div class="card">

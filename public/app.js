@@ -137,30 +137,41 @@
     el('header-server-name').textContent = serverInfo.serverName || 'Simple Core';
 
     const totalItems = shoppingItems.length;
-    const completed = shoppingItems.filter(i => i.completed).length;
-    const pending = totalItems - completed;
-
-    el('stat-shopping-count').textContent = totalItems;
-    el('stat-shopping-sub').textContent = `${pending} to buy • ${completed} crossed`;
-    el('tab-pill-shopping').textContent = totalItems;
+    if (el('tab-pill-shopping')) el('tab-pill-shopping').textContent = totalItems;
 
     const devices = serverInfo.devices || [];
+    const apps = serverInfo.apps || [];
+    const activeAppCount = apps.filter(a =>
+      (a.totalItems || 0) > 0 || devices.some(d => d.appId === a.appId)
+    ).length;
+
+    if (el('stat-active-apps')) {
+      el('stat-active-apps').textContent = `${activeAppCount} / ${Math.max(apps.length, 3)}`;
+    }
+    if (el('stat-active-apps-sub')) {
+      el('stat-active-apps-sub').textContent = activeAppCount > 0
+        ? `${activeAppCount} app${activeAppCount === 1 ? '' : 's'} actively syncing`
+        : 'Pair an app to get started';
+    }
+    if (el('tab-pill-apps')) {
+      el('tab-pill-apps').textContent = activeAppCount;
+    }
+
     el('stat-devices-count').textContent = devices.length;
     el('tab-pill-devices').textContent = devices.length;
     el('stat-last-sync').textContent = devices.length > 0
       ? `Last sync: ${formatTimeAgo(devices[0].lastSyncAt)}`
       : 'No devices paired yet';
 
-    const shoppingApp = (serverInfo.apps || []).find(a => a.appId === 'shopping-list');
-    const tombstones = shoppingApp ? shoppingApp.tombstonesCount : 0;
+    const totalTombstones = apps.reduce((sum, a) => sum + (a.tombstonesCount || 0), 0);
 
-    const chatApp = (serverInfo.apps || []).find(a => a.appId === 'simple-chat');
+    const chatApp = apps.find(a => a.appId === 'simple-chat');
     if (el('tab-pill-chat')) {
       el('tab-pill-chat').textContent = chatApp ? (chatApp.totalItems || 0) : 0;
     }
 
     el('stat-total-syncs').textContent = serverInfo.totalSyncCount || 0;
-    el('stat-tombstones').textContent = `${tombstones} deletion tombstone${tombstones === 1 ? '' : 's'} tracked`;
+    el('stat-tombstones').textContent = `${totalTombstones} tombstone${totalTombstones === 1 ? '' : 's'} tracked`;
 
     el('stat-db-size').textContent = formatBytes(serverInfo.dbFileSizeBytes);
     el('stat-uptime').textContent = `Uptime: ${formatUptime(serverInfo.uptimeSeconds || 0)}`;
@@ -277,41 +288,126 @@
 
   function renderConnectionDetails() {
     const baseUrl = getBaseServerUrl();
-    el('quick-server-url').textContent = baseUrl;
-    el('quick-sync-endpoint').textContent = `${baseUrl}/api/v1/sync/shopping-list`;
-    el('quick-sync-key').textContent = showSyncKeyPlain ? syncKey : '•'.repeat(Math.min(16, Math.max(8, syncKey.length)));
-    el('btn-toggle-key-vis').textContent = showSyncKeyPlain ? 'Hide' : 'Show';
+    const endpointSel = el('quick-endpoint-app-select');
+    const selectedAppId = (endpointSel && endpointSel.value) || 'shopping-list';
 
-    el('api-curl-example').textContent =
+    if (el('quick-server-url')) el('quick-server-url').textContent = baseUrl;
+    if (el('quick-sync-endpoint')) el('quick-sync-endpoint').textContent = `${baseUrl}/api/v1/sync/${selectedAppId}`;
+    if (el('quick-sync-key')) el('quick-sync-key').textContent = showSyncKeyPlain ? syncKey : '•'.repeat(Math.min(16, Math.max(8, syncKey.length)));
+    if (el('btn-toggle-key-vis')) el('btn-toggle-key-vis').textContent = showSyncKeyPlain ? 'Hide' : 'Show';
+
+    if (el('api-curl-example')) {
+      el('api-curl-example').textContent =
 `# Sync Shopping List items with Simple Core:
 curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
   -H "Content-Type: application/json" \\
   -H "X-Sync-Key: ${syncKey}" \\
   -d '{"deviceName":"My Phone","items":[{"id":"item_1","text":"Organic Eggs","completed":false,"createdAt":${Date.now()},"updatedAt":${Date.now()}}],"deletedMap":{}}'`;
+    }
   }
+
+  const HUB_APP_META = {
+    'shopping-list': {
+      tabId: 'tab-shopping',
+      openLabel: 'Open List',
+      unitLabel: 'item',
+      androidUrl: 'https://play.google.com/store/apps/details?id=com.simpleshoppinglist_v1',
+      androidLabel: 'Android (Google Play)',
+      iosUrl: '',
+      iosLabel: 'iOS (Coming Soon)'
+    },
+    'budget-tracker': {
+      tabId: 'tab-budget',
+      openLabel: 'Open Insights',
+      unitLabel: 'entry',
+      unitPlural: 'entries',
+      androidUrl: 'https://play.google.com/store/apps/details?id=com.simplebudgettracker_v1',
+      androidLabel: 'Android (Google Play)',
+      iosUrl: '',
+      iosLabel: 'iOS (Coming Soon)'
+    },
+    'simple-chat': {
+      tabId: 'tab-chat',
+      openLabel: 'Open Chat',
+      unitLabel: 'message',
+      androidUrl: 'https://github.com/bolaykim/simple-core/releases',
+      androidLabel: 'Android (APK / Web)',
+      iosUrl: '',
+      iosLabel: 'iOS (Coming Soon)'
+    }
+  };
 
   function renderAppsHub() {
     const container = el('apps-hub-grid');
     if (!container || !serverInfo) return;
 
-    const apps = serverInfo.apps || [];
-    container.innerHTML = apps.map(app => `
-      <div class="app-hub-card">
-        <div class="app-hub-top">
-          <div class="app-hub-icon">${app.icon || '📦'}</div>
-          <div>
-            <h3>${escapeHtml(app.name)}</h3>
-            <p class="card-subtitle">${escapeHtml(app.description || '')}</p>
+    const devices = serverInfo.devices || [];
+    const apps = [...(serverInfo.apps || [])].sort((a, b) => {
+      const aActive = ((a.totalItems || 0) > 0 || devices.some(d => d.appId === a.appId)) ? 1 : 0;
+      const bActive = ((b.totalItems || 0) > 0 || devices.some(d => d.appId === b.appId)) ? 1 : 0;
+      return bActive - aActive;
+    });
+
+    container.innerHTML = apps.map(app => {
+      const meta = HUB_APP_META[app.appId] || {};
+      const appDevices = devices.filter(d => d.appId === app.appId);
+      const count = app.totalItems || 0;
+      const isActive = count > 0 || appDevices.length > 0;
+      const unit = count === 1 ? (meta.unitLabel || 'record') : (meta.unitPlural || `${meta.unitLabel || 'record'}s`);
+
+      const statusBadge = isActive
+        ? `<span class="hub-status-pill active"><span class="hub-status-dot"></span>Active</span>`
+        : `<span class="hub-status-pill idle">Not set up</span>`;
+
+      const statsParts = [`${count} ${unit}`];
+      if (appDevices.length > 0) {
+        statsParts.push(`${appDevices.length} device${appDevices.length === 1 ? '' : 's'}`);
+      }
+      if (app.lastSyncedAt) {
+        statsParts.push(`Synced ${formatTimeAgo(app.lastSyncedAt)}`);
+      }
+
+      const androidLink = meta.androidUrl
+        ? `<a href="${escapeHtml(meta.androidUrl)}" target="_blank" rel="noopener noreferrer" class="store-pill android">🤖 ${escapeHtml(meta.androidLabel || 'Android')}</a>`
+        : `<span class="store-pill disabled">🤖 Android (Coming Soon)</span>`;
+
+      const iosLink = meta.iosUrl
+        ? `<a href="${escapeHtml(meta.iosUrl)}" target="_blank" rel="noopener noreferrer" class="store-pill ios">🍎 ${escapeHtml(meta.iosLabel || 'iOS')}</a>`
+        : `<span class="store-pill disabled" title="iOS release coming soon">🍎 ${escapeHtml(meta.iosLabel || 'iOS (Coming Soon)')}</span>`;
+
+      const openBtn = meta.tabId
+        ? `<button type="button" class="btn btn-primary btn-sm btn-hub-open" data-open-tab="${escapeHtml(meta.tabId)}">${escapeHtml(meta.openLabel || 'Open')} →</button>`
+        : '';
+
+      return `
+        <div class="hub-app-card ${isActive ? 'is-active' : ''}">
+          <div class="hub-app-header">
+            <div class="hub-app-identity">
+              <div class="app-hub-icon">${app.icon || '📦'}</div>
+              <div class="hub-app-title-wrap">
+                <div class="hub-app-title-row">
+                  <h3>${escapeHtml(app.name)}</h3>
+                  ${statusBadge}
+                </div>
+                <p class="card-subtitle">${escapeHtml(app.description || '')}</p>
+              </div>
+            </div>
+            <div class="hub-app-actions">
+              ${openBtn}
+              <button type="button" class="btn btn-secondary btn-sm btn-hub-pair" data-pair-app="${escapeHtml(app.appId)}">📱 Pair</button>
+            </div>
+          </div>
+
+          <div class="hub-app-footer">
+            <div class="hub-app-telemetry">${escapeHtml(statsParts.join(' • '))}</div>
+            <div class="hub-store-links">
+              ${androidLink}
+              ${iosLink}
+            </div>
           </div>
         </div>
-        <div class="app-hub-meta">
-          <div><strong>App Namespace:</strong> <code>${escapeHtml(app.appId)}</code></div>
-          <div><strong>Sync Endpoint:</strong> <code>/api/v1/sync/${escapeHtml(app.appId)}</code></div>
-          <div><strong>Synced Records:</strong> ${app.totalItems} items (${app.tombstonesCount} tombstones)</div>
-          <div><strong>Last Synced:</strong> ${formatTimeAgo(app.lastSyncedAt)} ${app.updatedBy ? `by ${escapeHtml(app.updatedBy)}` : ''}</div>
-        </div>
-      </div>
-    `).join('');
+      `;
+    }).join('');
   }
 
   function renderDevicesAndLogs() {
@@ -417,18 +513,48 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
   // --- Event Listeners ---
   function setupEvents() {
     // Tabs navigation
+    function switchTab(tabId) {
+      document.querySelectorAll('.nav-tab').forEach(t => {
+        t.classList.toggle('active', t.dataset.tab === tabId);
+      });
+      document.querySelectorAll('.tab-panel').forEach(p => {
+        p.classList.toggle('active', p.id === tabId);
+      });
+      if (tabId === 'tab-chat') {
+        ensureChatFrameLoaded();
+      }
+    }
+
     document.querySelectorAll('.nav-tab').forEach(btn => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
-        document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-        btn.classList.add('active');
-        const target = el(btn.dataset.tab);
-        if (target) target.classList.add('active');
-        if (btn.dataset.tab === 'tab-chat') {
-          ensureChatFrameLoaded();
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
+    // Hub app cards: Open tab or Pair app
+    const hubGrid = el('apps-hub-grid');
+    if (hubGrid) {
+      hubGrid.addEventListener('click', (e) => {
+        const openBtn = e.target.closest('.btn-hub-open');
+        const pairBtn = e.target.closest('.btn-hub-pair');
+        if (openBtn && openBtn.dataset.openTab) {
+          switchTab(openBtn.dataset.openTab);
+        } else if (pairBtn && pairBtn.dataset.pairApp) {
+          openPairModal(pairBtn.dataset.pairApp);
         }
       });
+    }
+
+    // Hub quick jump buttons (Devices & Log, Settings)
+    document.querySelectorAll('.hub-nav-jump').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.jumpTab) switchTab(btn.dataset.jumpTab);
+      });
     });
+
+    // Hub endpoint selector
+    const endpointAppSelect = el('quick-endpoint-app-select');
+    if (endpointAppSelect) {
+      endpointAppSelect.addEventListener('change', () => renderConnectionDetails());
+    }
 
     function ensureChatFrameLoaded() {
       const frame = el('simple-chat-frame');
@@ -711,7 +837,10 @@ curl -X POST "${baseUrl}/api/v1/sync/shopping-list" \\
 
     // Pair Modal
     el('btn-open-pair-modal').addEventListener('click', () => openPairModal());
-    el('btn-show-qr-inline').addEventListener('click', () => openPairModal('shopping-list'));
+    el('btn-show-qr-inline').addEventListener('click', () => {
+      const sel = el('quick-endpoint-app-select');
+      openPairModal((sel && sel.value) || 'shopping-list');
+    });
     el('btn-close-pair-modal').addEventListener('click', () => el('pair-modal').classList.add('hidden'));
     el('qr-host-override').addEventListener('input', updateQrCodeDisplay);
     document.querySelectorAll('.pair-app-btn').forEach(btn => {
