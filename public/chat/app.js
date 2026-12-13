@@ -215,7 +215,15 @@
     const params = new URLSearchParams();
     if (config.syncKey) params.set('key', config.syncKey);
     if (download) params.set('download', '1');
-    return `${baseUrl}/api/v1/media/${encodeURIComponent(mediaId)}?${params.toString()}`;
+    const directUrl = `${baseUrl}/api/v1/media/${encodeURIComponent(mediaId)}?${params.toString()}`;
+
+    // Inside Android APK WebView (https://appassets.androidplatform.net), route media through
+    // the native same-origin HTTPS proxy so LAN http:// images & audio never get blocked by mixed-content rules.
+    const nativeBridge = window.SimpleChatNative || window.AndroidAuth;
+    if (nativeBridge && typeof nativeBridge.isNative === 'function' && window.location.hostname === 'appassets.androidplatform.net') {
+      return `https://appassets.androidplatform.net/media-proxy?url=${encodeURIComponent(directUrl)}`;
+    }
+    return directUrl;
   }
 
   function arrayBufferToBase64(buffer) {
