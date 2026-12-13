@@ -27,6 +27,7 @@ const HOST = process.env.HOST || '0.0.0.0';
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'simple-core-db.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const MEDIA_DIR = path.join(DATA_DIR, 'media');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 const DEFAULT_SYNC_KEY = process.env.SYNC_KEY || 'simple-core-key';
@@ -36,7 +37,8 @@ const TLS_CERT_FILE = process.env.TLS_CERT_FILE || '';
 const TLS_KEY_FILE = process.env.TLS_KEY_FILE || '';
 
 // Security & Rate-Limiting Constants
-const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2MB max payload
+const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2MB max JSON payload
+const MAX_MEDIA_BYTES = parseInt(process.env.MAX_MEDIA_MB || '50', 10) * 1024 * 1024; // 50MB max original-quality media upload
 const MAX_AUTH_FAILURES = parseInt(process.env.MAX_AUTH_FAILURES || '5', 10);
 const AUTH_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const AUTH_LOCKOUT_MS = parseInt(process.env.AUTH_LOCKOUT_MINUTES || '15', 10) * 60 * 1000; // 15 minutes
@@ -117,6 +119,9 @@ function ensureDirectories() {
   }
   if (!fs.existsSync(BACKUP_DIR)) {
     fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(MEDIA_DIR)) {
+    fs.mkdirSync(MEDIA_DIR, { recursive: true });
   }
 }
 
@@ -819,14 +824,14 @@ const IS_TLS_ENABLED = Boolean(TLS_CERT_FILE && TLS_KEY_FILE && fs.existsSync(TL
 function setSecurityAndCorsHeaders(res, isApi = false) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Sync-Key, X-Simple-Key, X-Device-Id, X-Device-Name');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Sync-Key, X-Simple-Key, X-Device-Id, X-Device-Name, X-File-Name');
   res.setHeader('Access-Control-Max-Age', '86400');
 
   // Hardening headers
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
   if (IS_TLS_ENABLED) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
@@ -842,6 +847,35 @@ function sendJson(res, statusCode, data, extraHeaders = {}) {
     ...extraHeaders
   });
   res.end(JSON.stringify(data));
+}
+
+function readRawBody(req, maxBytes = MAX_MEDIA_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let byteLen = 0;
+    let settled = false;
+    req.on('data', chunk => {
+      if (settled) return;
+      byteLen += chunk.length;
+      if (byteLen > maxBytes) {
+        settled = true;
+        reject(new Error(`Media file too large (max ${Math.round(maxBytes / (1024 * 1024))}MB)`));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', err => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+  });
 }
 
 function readJsonBody(req) {
@@ -1084,9 +1118,10 @@ async function handleRequest(req, res) {
     }
   }
 
-  // Parse body early for POST/PUT/PATCH/DELETE on API routes
+  // Parse JSON body early for POST/PUT/PATCH/DELETE on API routes (skip binary media upload)
+  const isMediaUpload = pathname === '/api/v1/media/upload' && req.method === 'POST';
   let body = {};
-  if (pathname.startsWith('/api/') && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+  if (pathname.startsWith('/api/') && !isMediaUpload && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
     try {
       body = await readJsonBody(req);
     } catch (err) {
@@ -1124,6 +1159,117 @@ async function handleRequest(req, res) {
   }
 
   try {
+    // 1b. Original-Quality Media Upload & Retrieval (Images & Audio for Simple Chat)
+    if (isMediaUpload) {
+      ensureDirectories();
+      let buf;
+      try {
+        buf = await readRawBody(req, MAX_MEDIA_BYTES);
+      } catch (err) {
+        sendJson(res, 413, { ok: false, error: err.message });
+        return;
+      }
+      if (!buf || buf.length === 0) {
+        sendJson(res, 400, { ok: false, error: 'Empty media upload' });
+        return;
+      }
+      const rawMime = String(req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+      let rawName = String(req.headers['x-file-name'] || 'attachment').trim();
+      try { rawName = decodeURIComponent(rawName); } catch (e) {}
+      const safeName = rawName.replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 140) || 'attachment';
+      const isAllowedMime = rawMime.startsWith('image/') || rawMime.startsWith('audio/') || rawMime === 'application/octet-stream';
+      if (!isAllowedMime) {
+        sendJson(res, 415, { ok: false, error: 'Only image and audio files are supported' });
+        return;
+      }
+      const mediaId = `med_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const binPath = path.join(MEDIA_DIR, `${mediaId}.bin`);
+      const metaPath = path.join(MEDIA_DIR, `${mediaId}.json`);
+      const meta = {
+        id: mediaId,
+        name: safeName,
+        mimeType: rawMime,
+        size: buf.length,
+        createdAt: Date.now(),
+        uploadedBy: req.headers['x-device-name'] || 'Simple Chat'
+      };
+      fs.writeFileSync(binPath, buf);
+      fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8');
+      sendJson(res, 201, {
+        ok: true,
+        ...meta,
+        url: `/api/v1/media/${mediaId}`
+      });
+      return;
+    }
+
+    if (pathname.startsWith('/api/v1/media/')) {
+      const mediaId = pathname.slice('/api/v1/media/'.length).trim();
+      if (!/^[a-zA-Z0-9_-]+$/.test(mediaId)) {
+        sendJson(res, 400, { ok: false, error: 'Invalid media ID' });
+        return;
+      }
+      const binPath = path.join(MEDIA_DIR, `${mediaId}.bin`);
+      const metaPath = path.join(MEDIA_DIR, `${mediaId}.json`);
+
+      if (req.method === 'DELETE') {
+        try { if (fs.existsSync(binPath)) fs.unlinkSync(binPath); } catch (e) {}
+        try { if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath); } catch (e) {}
+        sendJson(res, 200, { ok: true, deletedId: mediaId });
+        return;
+      }
+
+      if (req.method === 'GET') {
+        if (!fs.existsSync(binPath)) {
+          sendJson(res, 404, { ok: false, error: 'Media not found' });
+          return;
+        }
+        let meta = { name: mediaId, mimeType: 'application/octet-stream' };
+        try {
+          if (fs.existsSync(metaPath)) {
+            meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+          }
+        } catch (e) {}
+
+        const stat = fs.statSync(binPath);
+        const total = stat.size;
+        const isDownload = parsedUrl.searchParams.get('download') === '1';
+        const dispType = isDownload ? 'attachment' : 'inline';
+        const safeFilename = String(meta.name || mediaId).replace(/["\r\n]/g, '_');
+
+        setSecurityAndCorsHeaders(res, false);
+        const commonHeaders = {
+          'Content-Type': meta.mimeType || 'application/octet-stream',
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'private, max-age=31536000, immutable',
+          'Content-Disposition': `${dispType}; filename="${safeFilename}"`
+        };
+
+        const rangeHeader = req.headers.range;
+        if (rangeHeader && /^bytes=/i.test(rangeHeader)) {
+          const parts = rangeHeader.replace(/bytes=/i, '').split('-');
+          const start = parseInt(parts[0], 10);
+          const end = parts[1] ? parseInt(parts[1], 10) : total - 1;
+          if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end >= total || start > end) {
+            res.writeHead(416, { ...commonHeaders, 'Content-Range': `bytes */${total}` });
+            res.end();
+            return;
+          }
+          res.writeHead(206, {
+            ...commonHeaders,
+            'Content-Range': `bytes ${start}-${end}/${total}`,
+            'Content-Length': (end - start) + 1
+          });
+          fs.createReadStream(binPath, { start, end }).pipe(res);
+          return;
+        }
+
+        res.writeHead(200, { ...commonHeaders, 'Content-Length': total });
+        fs.createReadStream(binPath).pipe(res);
+        return;
+      }
+    }
+
     // 2. Server Overview / Info Endpoint
     if (pathname === '/api/v1/info' && req.method === 'GET') {
       const appsSummary = Object.keys({ ...KNOWN_APPS, ...db.apps }).map(appId => {

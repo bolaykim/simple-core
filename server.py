@@ -31,7 +31,8 @@ PORT = int(os.environ.get("PORT", "3080"))
 HOST = os.environ.get("HOST", "0.0.0.0")
 DATA_DIR = os.environ.get("DATA_DIR", os.path.join(BASE_DIR, "data"))
 DB_FILE = os.path.join(DATA_DIR, "simple-core-db.json")
-BACKUP_DIR = os.path.join(BACKUP_DIR := os.path.join(DATA_DIR, "backups"))
+BACKUP_DIR = os.path.join(DATA_DIR, "backups")
+MEDIA_DIR = os.path.join(DATA_DIR, "media")
 PUBLIC_DIR = os.path.join(BASE_DIR, "public")
 
 DEFAULT_SYNC_KEY = os.environ.get("SYNC_KEY", "simple-core-key")
@@ -42,6 +43,7 @@ TLS_KEY_FILE = os.environ.get("TLS_KEY_FILE", "")
 IS_TLS_ENABLED = bool(TLS_CERT_FILE and TLS_KEY_FILE and os.path.isfile(TLS_CERT_FILE) and os.path.isfile(TLS_KEY_FILE))
 
 MAX_BODY_BYTES = 2 * 1024 * 1024  # 2MB max payload
+MAX_MEDIA_BYTES = int(os.environ.get("MAX_MEDIA_MB", "50")) * 1024 * 1024  # 50MB max media upload
 MAX_AUTH_FAILURES = int(os.environ.get("MAX_AUTH_FAILURES", "5"))
 AUTH_WINDOW_MS = 10 * 60 * 1000
 AUTH_LOCKOUT_MS = int(os.environ.get("AUTH_LOCKOUT_MINUTES", "15")) * 60 * 1000
@@ -130,6 +132,7 @@ def rand_suffix(length: int = 5) -> str:
 def ensure_directories():
     os.makedirs(DATA_DIR, exist_ok=True)
     os.makedirs(BACKUP_DIR, exist_ok=True)
+    os.makedirs(MEDIA_DIR, exist_ok=True)
 
 
 def create_initial_database() -> dict:
@@ -785,13 +788,13 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
         self.send_header(
             "Access-Control-Allow-Headers",
-            "Content-Type, Authorization, X-Sync-Key, X-Simple-Key, X-Device-Id, X-Device-Name",
+            "Content-Type, Authorization, X-Sync-Key, X-Simple-Key, X-Device-Id, X-Device-Name, X-File-Name",
         )
         self.send_header("Access-Control-Max-Age", "86400")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(self), geolocation=()")
         if IS_TLS_ENABLED:
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         if is_api:
@@ -917,8 +920,9 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+        is_media_upload = pathname == "/api/v1/media/upload" and method == "POST"
         body = {}
-        if pathname.startswith("/api/") and method in ("POST", "PUT", "PATCH", "DELETE"):
+        if pathname.startswith("/api/") and not is_media_upload and method in ("POST", "PUT", "PATCH", "DELETE"):
             try:
                 body = self._read_json_body()
             except Exception as e:
@@ -950,6 +954,120 @@ class SimpleCoreHandler(BaseHTTPRequestHandler):
                 )
                 return
             clear_auth_failures(client_ip)
+
+        # 0. Original-Quality Media Upload & Retrieval (Images & Audio for Simple Chat)
+        if is_media_upload:
+            ensure_directories()
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0:
+                self._send_json(400, {"ok": False, "error": "Empty media upload"})
+                return
+            if length > MAX_MEDIA_BYTES:
+                self._send_json(413, {"ok": False, "error": f"Media file too large (max {MAX_MEDIA_BYTES // (1024 * 1024)}MB)"})
+                return
+            raw_bytes = self.rfile.read(length)
+            raw_mime = str(self.headers.get("Content-Type") or "application/octet-stream").split(";")[0].strip().lower()
+            raw_name = unquote(str(self.headers.get("X-File-Name") or "attachment").strip())
+            safe_name = re.sub(r'[\\/:*?"<>|\r\n]', "_", raw_name)[:140] or "attachment"
+            if not (raw_mime.startswith("image/") or raw_mime.startswith("audio/") or raw_mime == "application/octet-stream"):
+                self._send_json(415, {"ok": False, "error": "Only image and audio files are supported"})
+                return
+            media_id = f"med_{now_ms()}_{rand_suffix(8)}"
+            bin_path = os.path.join(MEDIA_DIR, f"{media_id}.bin")
+            meta_path = os.path.join(MEDIA_DIR, f"{media_id}.json")
+            meta = {
+                "id": media_id,
+                "name": safe_name,
+                "mimeType": raw_mime,
+                "size": len(raw_bytes),
+                "createdAt": now_ms(),
+                "uploadedBy": self.headers.get("X-Device-Name") or "Simple Chat",
+            }
+            with open(bin_path, "wb") as f:
+                f.write(raw_bytes)
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump(meta, f, indent=2, ensure_ascii=False)
+            self._send_json(201, {"ok": True, **meta, "url": f"/api/v1/media/{media_id}"})
+            return
+
+        if pathname.startswith("/api/v1/media/"):
+            media_id = pathname[len("/api/v1/media/"):].strip()
+            if not re.match(r"^[a-zA-Z0-9_-]+$", media_id):
+                self._send_json(400, {"ok": False, "error": "Invalid media ID"})
+                return
+            bin_path = os.path.join(MEDIA_DIR, f"{media_id}.bin")
+            meta_path = os.path.join(MEDIA_DIR, f"{media_id}.json")
+
+            if method == "DELETE":
+                for p in (bin_path, meta_path):
+                    try:
+                        if os.path.exists(p):
+                            os.remove(p)
+                    except Exception:
+                        pass
+                self._send_json(200, {"ok": True, "deletedId": media_id})
+                return
+
+            if method == "GET":
+                if not os.path.isfile(bin_path):
+                    self._send_json(404, {"ok": False, "error": "Media not found"})
+                    return
+                meta = {"name": media_id, "mimeType": "application/octet-stream"}
+                try:
+                    if os.path.isfile(meta_path):
+                        with open(meta_path, "r", encoding="utf-8") as f:
+                            meta = json.load(f)
+                except Exception:
+                    pass
+
+                total = os.path.getsize(bin_path)
+                is_download = query_params.get("download", ["0"])[0] == "1"
+                disp = "attachment" if is_download else "inline"
+                safe_fname = re.sub(r'["\r\n]', "_", str(meta.get("name") or media_id))
+                mime = meta.get("mimeType") or "application/octet-stream"
+
+                range_hdr = self.headers.get("Range")
+                if range_hdr and range_hdr.lower().startswith("bytes="):
+                    parts = range_hdr[6:].split("-")
+                    try:
+                        start = int(parts[0])
+                        end = int(parts[1]) if len(parts) > 1 and parts[1] else total - 1
+                    except Exception:
+                        start, end = -1, -1
+                    if start < 0 or end >= total or start > end:
+                        self.send_response(416)
+                        self._send_security_and_cors(False)
+                        self.send_header("Content-Range", f"bytes */{total}")
+                        self.end_headers()
+                        return
+                    chunk_len = (end - start) + 1
+                    with open(bin_path, "rb") as f:
+                        f.seek(start)
+                        data = f.read(chunk_len)
+                    self.send_response(206)
+                    self._send_security_and_cors(False)
+                    self.send_header("Content-Type", mime)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Cache-Control", "private, max-age=31536000, immutable")
+                    self.send_header("Content-Disposition", f'{disp}; filename="{safe_fname}"')
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+
+                with open(bin_path, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self._send_security_and_cors(False)
+                self.send_header("Content-Type", mime)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Cache-Control", "private, max-age=31536000, immutable")
+                self.send_header("Content-Disposition", f'{disp}; filename="{safe_fname}"')
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
 
         # 1. Server Info
         if pathname == "/api/v1/info" and method == "GET":

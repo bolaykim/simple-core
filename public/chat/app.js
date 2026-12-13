@@ -47,6 +47,13 @@
   let deletedMap = {}; // id -> deletion timestamp
   let pendingIds = new Set(); // Local messages not yet confirmed by Simple Core
   let replyTarget = null; // { id, sender, text }
+  let pendingAttachment = null; // { file, type: 'image'|'audio', previewUrl }
+  let mediaRecorder = null;
+  let recordingChunks = [];
+  let recordingStream = null;
+  let recordingStartMs = 0;
+  let recordingTimerId = null;
+  let isUploadingMedia = false;
   let isSyncing = false;
   let isPolling = false;
   let pollTimer = null;
@@ -98,11 +105,27 @@
   const replyBannerSender = document.getElementById('reply-banner-sender');
   const replyBannerText = document.getElementById('reply-banner-text');
   const btnCancelReply = document.getElementById('btn-cancel-reply');
+  const attachmentBanner = document.getElementById('attachment-banner');
+  const attachmentThumb = document.getElementById('attachment-thumb');
+  const attachmentAudioIcon = document.getElementById('attachment-audio-icon');
+  const attachmentName = document.getElementById('attachment-name');
+  const attachmentMeta = document.getElementById('attachment-meta');
+  const btnCancelAttachment = document.getElementById('btn-cancel-attachment');
+  const recordingBar = document.getElementById('recording-bar');
+  const recordingTimerEl = document.getElementById('recording-timer');
+  const btnCancelRecording = document.getElementById('btn-cancel-recording');
+  const btnSendRecording = document.getElementById('btn-send-recording');
+  const mediaFileInput = document.getElementById('media-file-input');
+  const btnAttachMedia = document.getElementById('btn-attach-media');
+  const btnRecordAudio = document.getElementById('btn-record-audio');
   const emojiPopover = document.getElementById('emoji-popover');
   const btnEmojiPicker = document.getElementById('btn-emoji-picker');
   const messageForm = document.getElementById('message-form');
   const messageInput = document.getElementById('message-input');
   const btnSendMessage = document.getElementById('btn-send-message');
+  const lightboxImage = document.getElementById('lightbox-image');
+  const lightboxFilename = document.getElementById('lightbox-filename');
+  const lightboxDownload = document.getElementById('lightbox-download');
 
   // Modals
   const participantsModal = document.getElementById('participants-modal');
@@ -178,6 +201,31 @@
   function formatTime(ts) {
     const d = new Date(Number(ts) || Date.now());
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function getMediaUrl(mediaId, download = false) {
+    const baseUrl = normalizeServerUrl(config.serverUrl);
+    const params = new URLSearchParams();
+    if (config.syncKey) params.set('key', config.syncKey);
+    if (download) params.set('download', '1');
+    return `${baseUrl}/api/v1/media/${encodeURIComponent(mediaId)}?${params.toString()}`;
+  }
+
+  function arrayBufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const chunkSize = 0x8000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
   }
 
   function formatDateLabel(ts) {
@@ -439,6 +487,57 @@
     } finally {
       clearTimeout(timeout);
     }
+  }
+
+  async function uploadMediaFile(file) {
+    const baseUrl = normalizeServerUrl(config.serverUrl);
+    if (!baseUrl) throw new Error('Simple Core Server URL is not configured.');
+
+    const fullUrl = `${baseUrl}/api/v1/media/upload`;
+    const mimeType = file.type || (file.name && /\.(mp3|wav|ogg|m4a|flac|aac|opus|webm)$/i.test(file.name) ? 'audio/mpeg' : 'image/jpeg');
+    const fileName = file.name || (mimeType.startsWith('audio/') ? `voice-${Date.now()}.webm` : `image-${Date.now()}.jpg`);
+
+    const headers = {
+      'Content-Type': mimeType,
+      'X-File-Name': encodeURIComponent(fileName),
+      'X-Device-Id': getOrCreateDeviceId(),
+      'X-Device-Name': `Simple Chat (${config.nickname || 'Guest'})`
+    };
+    if (config.syncKey) {
+      headers['X-Sync-Key'] = config.syncKey;
+    }
+
+    // Use native Android binary upload bridge if available (bypasses HTTPS->HTTP mixed content on LAN)
+    const nativeBridge = window.SimpleChatNative || window.AndroidAuth;
+    if (nativeBridge && typeof nativeBridge.uploadMedia === 'function') {
+      const buf = await file.arrayBuffer();
+      const b64 = arrayBufferToBase64(buf);
+      const rawResp = nativeBridge.uploadMedia(fullUrl, JSON.stringify(headers), b64);
+      const parsedResp = JSON.parse(rawResp);
+      if (!parsedResp.ok) {
+        let errMsg = parsedResp.error || `Upload failed (${parsedResp.status || 0})`;
+        if (parsedResp.body) {
+          try {
+            const j = JSON.parse(parsedResp.body);
+            if (j && j.error) errMsg = j.error;
+          } catch (e) {}
+        }
+        throw new Error(errMsg);
+      }
+      return JSON.parse(parsedResp.body);
+    }
+
+    // Direct raw binary upload (zero recompression, 100% original quality)
+    const resp = await fetch(fullUrl, {
+      method: 'POST',
+      headers,
+      body: file
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || `Upload failed (${resp.status})`);
+    }
+    return data;
   }
 
   async function checkServerHealth(customUrl = null) {
@@ -745,7 +844,7 @@
   // Messaging Actions
   // ==========================================================================
 
-  function createMessageObject(text, kind = 'message') {
+  function createMessageObject(text, kind = 'message', attachment = null) {
     const now = Date.now();
     const obj = {
       id: `msg_${now}_${Math.random().toString(36).substring(2, 7)}`,
@@ -753,11 +852,14 @@
       sender: config.nickname,
       senderId: getOrCreateDeviceId(),
       color: getNicknameColor(config.nickname),
-      text: String(text).trim(),
+      text: String(text || '').trim(),
       reactions: {},
       createdAt: now,
       updatedAt: now
     };
+    if (attachment) {
+      obj.attachment = attachment;
+    }
     if (kind === 'message' && replyTarget) {
       obj.replyTo = {
         id: replyTarget.id,
@@ -768,10 +870,188 @@
     return obj;
   }
 
+  function setPendingAttachment(file) {
+    if (!file) return;
+    const isImage = (file.type && file.type.startsWith('image/')) || /\.(png|jpe?g|gif|webp|bmp|heic|heif|avif|svg)$/i.test(file.name || '');
+    const isAudio = (file.type && file.type.startsWith('audio/')) || /\.(mp3|wav|ogg|m4a|flac|aac|opus|webm)$/i.test(file.name || '');
+    if (!isImage && !isAudio) {
+      showToast('Please select an image or audio file.');
+      return;
+    }
+    if (file.size > 50 * 1024 * 1024) {
+      showToast('File is larger than 50 MB limit.');
+      return;
+    }
+
+    clearPendingAttachment();
+    const type = isImage ? 'image' : 'audio';
+    const previewUrl = isImage ? URL.createObjectURL(file) : null;
+    pendingAttachment = { file, type, previewUrl };
+
+    if (isImage) {
+      attachmentThumb.src = previewUrl;
+      attachmentThumb.classList.remove('hidden');
+      attachmentAudioIcon.classList.add('hidden');
+    } else {
+      attachmentThumb.classList.add('hidden');
+      attachmentAudioIcon.classList.remove('hidden');
+    }
+
+    attachmentName.textContent = file.name || (isImage ? 'Picture' : 'Audio');
+    attachmentMeta.textContent = `${formatBytes(file.size)} · Original Quality`;
+    attachmentBanner.classList.remove('hidden');
+    updateSendButtonState();
+    messageInput.focus();
+  }
+
+  function clearPendingAttachment() {
+    if (pendingAttachment && pendingAttachment.previewUrl) {
+      URL.revokeObjectURL(pendingAttachment.previewUrl);
+    }
+    pendingAttachment = null;
+    if (attachmentBanner) attachmentBanner.classList.add('hidden');
+    if (attachmentThumb) {
+      attachmentThumb.src = '';
+      attachmentThumb.classList.add('hidden');
+    }
+    if (attachmentAudioIcon) attachmentAudioIcon.classList.add('hidden');
+    if (mediaFileInput) mediaFileInput.value = '';
+    updateSendButtonState();
+  }
+
+  async function startVoiceRecording() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast('Voice recording is not supported in this browser. You can still attach an audio file.');
+      return;
+    }
+    try {
+      recordingStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        }
+      });
+
+      const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+      const chosenType = (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported)
+        ? preferredTypes.find(t => MediaRecorder.isTypeSupported(t)) || ''
+        : '';
+
+      const opts = chosenType ? { mimeType: chosenType, audioBitsPerSecond: 192000 } : { audioBitsPerSecond: 192000 };
+      mediaRecorder = new MediaRecorder(recordingStream, opts);
+      recordingChunks = [];
+      mediaRecorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recordingChunks.push(ev.data);
+      };
+      mediaRecorder.start(250);
+
+      recordingStartMs = Date.now();
+      recordingTimerEl.textContent = '0:00';
+      recordingBar.classList.remove('hidden');
+      clearInterval(recordingTimerId);
+      recordingTimerId = setInterval(() => {
+        const sec = Math.floor((Date.now() - recordingStartMs) / 1000);
+        const m = Math.floor(sec / 60);
+        const s = String(sec % 60).padStart(2, '0');
+        recordingTimerEl.textContent = `${m}:${s}`;
+      }, 250);
+    } catch (err) {
+      showToast('Microphone permission denied or unavailable.');
+    }
+  }
+
+  function cleanupRecordingStream() {
+    clearInterval(recordingTimerId);
+    recordingTimerId = null;
+    recordingBar.classList.add('hidden');
+    if (recordingStream) {
+      recordingStream.getTracks().forEach(t => t.stop());
+      recordingStream = null;
+    }
+    mediaRecorder = null;
+  }
+
+  function cancelVoiceRecording() {
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+      mediaRecorder.onstop = null;
+      try { mediaRecorder.stop(); } catch (e) {}
+    }
+    recordingChunks = [];
+    cleanupRecordingStream();
+  }
+
+  function sendVoiceRecording() {
+    if (!mediaRecorder || mediaRecorder.state === 'inactive') {
+      cleanupRecordingStream();
+      return;
+    }
+    const mime = mediaRecorder.mimeType || 'audio/webm';
+    const ext = mime.includes('mp4') ? 'm4a' : (mime.includes('ogg') ? 'ogg' : 'webm');
+
+    mediaRecorder.onstop = async () => {
+      const blob = new Blob(recordingChunks, { type: mime });
+      recordingChunks = [];
+      cleanupRecordingStream();
+      if (blob.size < 100) {
+        showToast('Recording was too short.');
+        return;
+      }
+      const voiceFile = new File([blob], `voice-${new Date().toISOString().replace(/[:.]/g, '-')}.${ext}`, { type: mime });
+      await sendMediaDirectly(voiceFile, 'audio', '');
+    };
+    mediaRecorder.stop();
+  }
+
+  async function sendMediaDirectly(file, type, captionText) {
+    if (isUploadingMedia) return;
+    isUploadingMedia = true;
+    btnSendMessage.disabled = true;
+    showToast(`Uploading ${type === 'image' ? 'picture' : 'audio'} (${formatBytes(file.size)})...`, 4000);
+
+    try {
+      const uploaded = await uploadMediaFile(file);
+      const attachment = {
+        id: uploaded.id,
+        type,
+        mimeType: uploaded.mimeType || file.type,
+        name: uploaded.name || file.name,
+        size: uploaded.size || file.size
+      };
+
+      const msg = createMessageObject(captionText, 'message', attachment);
+      messages.push(msg);
+      pendingIds.add(msg.id);
+      saveCache();
+
+      clearReplyTarget();
+      renderMessages({ forceScroll: true, newIncomingCount: 0 });
+      await syncWithSimpleCore('send');
+      showToast(type === 'image' ? 'Picture sent (original quality)' : 'Audio sent (original quality)');
+    } catch (err) {
+      showToast(`Upload failed: ${err.message}`, 3500);
+    } finally {
+      isUploadingMedia = false;
+      updateSendButtonState();
+    }
+  }
+
   async function handleSendMessage(e) {
     if (e) e.preventDefault();
+    if (isUploadingMedia) return;
+
     const text = messageInput.value.trim();
-    if (!text) return;
+    if (!text && !pendingAttachment) return;
+
+    if (pendingAttachment) {
+      const { file, type } = pendingAttachment;
+      clearPendingAttachment();
+      messageInput.value = '';
+      autoResizeTextarea();
+      emojiPopover.classList.add('hidden');
+      await sendMediaDirectly(file, type, text);
+      return;
+    }
 
     const msg = createMessageObject(text, 'message');
     messages.push(msg);
@@ -821,6 +1101,7 @@
     const msg = messages.find(m => m.id === msgId);
     if (!msg || msg.senderId !== deviceId) return;
 
+    const mediaIdToDelete = msg.attachment && msg.attachment.id ? msg.attachment.id : null;
     const now = Date.now();
     deletedMap[msgId] = now;
     messages = messages.filter(m => m.id !== msgId);
@@ -829,16 +1110,22 @@
     renderMessages({ forceScroll: false, newIncomingCount: 0 });
     showToast('Message deleted');
     await syncWithSimpleCore('delete');
+    if (mediaIdToDelete) {
+      coreFetch(`/api/v1/media/${encodeURIComponent(mediaIdToDelete)}`, { method: 'DELETE' }).catch(() => {});
+    }
   }
 
   function setReplyTarget(msg) {
+    const fallbackText = msg.attachment
+      ? (msg.attachment.type === 'image' ? `📷 ${msg.attachment.name || 'Picture'}` : `🎵 ${msg.attachment.name || 'Audio'}`)
+      : '';
     replyTarget = {
       id: msg.id,
       sender: msg.sender,
-      text: msg.text
+      text: msg.text || fallbackText
     };
     replyBannerSender.textContent = msg.sender;
-    replyBannerText.textContent = msg.text;
+    replyBannerText.textContent = replyTarget.text;
     replyBanner.classList.remove('hidden');
     messageInput.focus();
   }
@@ -927,7 +1214,8 @@
     return messages.map(m => {
       const rKey = m.reactions ? JSON.stringify(m.reactions) : '';
       const pKey = pendingIds.has(m.id) ? 'p' : 's';
-      return `${m.id}:${m.updatedAt}:${pKey}:${rKey}`;
+      const attKey = m.attachment && m.attachment.id ? m.attachment.id : '';
+      return `${m.id}:${m.updatedAt}:${pKey}:${rKey}:${attKey}`;
     }).join('|') + `::${config.nickname}`;
   }
 
@@ -1032,9 +1320,58 @@
         bubble.appendChild(quote);
       }
 
-      const textNode = document.createElement('div');
-      textNode.textContent = msg.text;
-      bubble.appendChild(textNode);
+      if (msg.attachment && msg.attachment.id) {
+        const att = msg.attachment;
+        const viewUrl = getMediaUrl(att.id, false);
+        const dlUrl = getMediaUrl(att.id, true);
+
+        if (att.type === 'image') {
+          const imgWrap = document.createElement('div');
+          imgWrap.className = 'msg-media-image-wrap';
+
+          const imgEl = document.createElement('img');
+          imgEl.className = 'msg-media-image';
+          imgEl.src = viewUrl;
+          imgEl.alt = att.name || 'Shared picture';
+          imgEl.loading = 'lazy';
+          imgEl.addEventListener('click', () => {
+            lightboxImage.src = viewUrl;
+            lightboxFilename.textContent = `${att.name || 'Picture'} (${formatBytes(att.size)})`;
+            lightboxDownload.href = dlUrl;
+            lightboxDownload.setAttribute('download', att.name || 'image');
+            openModal('lightbox-modal');
+          });
+          imgWrap.appendChild(imgEl);
+
+          const capBar = document.createElement('div');
+          capBar.className = 'msg-media-caption-bar';
+          capBar.innerHTML = `<span>Original · ${escapeHtml(formatBytes(att.size))}</span><a class="msg-media-download" href="${escapeHtml(dlUrl)}" download="${escapeHtml(att.name || 'image')}">Download</a>`;
+          imgWrap.appendChild(capBar);
+          bubble.appendChild(imgWrap);
+        } else if (att.type === 'audio') {
+          const audWrap = document.createElement('div');
+          audWrap.className = 'msg-media-audio-wrap';
+
+          const audioEl = document.createElement('audio');
+          audioEl.className = 'msg-media-audio';
+          audioEl.controls = true;
+          audioEl.preload = 'metadata';
+          audioEl.src = viewUrl;
+          audWrap.appendChild(audioEl);
+
+          const capBar = document.createElement('div');
+          capBar.className = 'msg-media-caption-bar';
+          capBar.innerHTML = `<span>🎵 ${escapeHtml(att.name || 'Audio')} (${escapeHtml(formatBytes(att.size))})</span><a class="msg-media-download" href="${escapeHtml(dlUrl)}" download="${escapeHtml(att.name || 'audio')}">Download</a>`;
+          audWrap.appendChild(capBar);
+          bubble.appendChild(audWrap);
+        }
+      }
+
+      if (msg.text) {
+        const textNode = document.createElement('div');
+        textNode.textContent = msg.text;
+        bubble.appendChild(textNode);
+      }
 
       const meta = document.createElement('div');
       meta.className = 'msg-meta';
@@ -1149,11 +1486,13 @@
 
   function autoResizeTextarea() {
     messageInput.style.height = 'auto';
-    messageInput.style.height = Math.min(messageInput.scrollHeight, 120) + 'px';
+    const nextHeight = Math.min(messageInput.scrollHeight, 120);
+    messageInput.style.height = nextHeight + 'px';
+    messageInput.style.overflowY = messageInput.scrollHeight > 120 ? 'auto' : 'hidden';
   }
 
   function updateSendButtonState() {
-    btnSendMessage.disabled = messageInput.value.trim().length === 0;
+    btnSendMessage.disabled = isUploadingMedia || (messageInput.value.trim().length === 0 && !pendingAttachment);
   }
 
   // ==========================================================================
@@ -1345,13 +1684,62 @@
     messageInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
-        if (messageInput.value.trim()) {
+        if (messageInput.value.trim() || pendingAttachment) {
           handleSendMessage();
         }
       }
     });
 
     btnCancelReply.addEventListener('click', clearReplyTarget);
+    btnCancelAttachment.addEventListener('click', clearPendingAttachment);
+
+    btnAttachMedia.addEventListener('click', () => {
+      mediaFileInput.click();
+    });
+
+    mediaFileInput.addEventListener('change', () => {
+      if (mediaFileInput.files && mediaFileInput.files[0]) {
+        setPendingAttachment(mediaFileInput.files[0]);
+      }
+    });
+
+    btnRecordAudio.addEventListener('click', () => {
+      if (mediaRecorder && mediaRecorder.state === 'recording') {
+        sendVoiceRecording();
+      } else {
+        startVoiceRecording();
+      }
+    });
+
+    btnCancelRecording.addEventListener('click', cancelVoiceRecording);
+    btnSendRecording.addEventListener('click', sendVoiceRecording);
+
+    // Paste original-quality image from clipboard
+    messageInput.addEventListener('paste', (e) => {
+      const items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.type && (item.type.startsWith('image/') || item.type.startsWith('audio/'))) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            setPendingAttachment(file);
+            return;
+          }
+        }
+      }
+    });
+
+    // Drag & drop original-quality image or audio into chat room
+    chatScreen.addEventListener('dragover', (e) => {
+      e.preventDefault();
+    });
+    chatScreen.addEventListener('drop', (e) => {
+      e.preventDefault();
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+        setPendingAttachment(e.dataTransfer.files[0]);
+      }
+    });
 
     btnEmojiPicker.addEventListener('click', (e) => {
       e.stopPropagation();
