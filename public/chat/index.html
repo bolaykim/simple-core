@@ -129,21 +129,15 @@
       <!-- Header -->
       <header class="app-header">
         <div class="header-left">
-          <div class="logo-mark">
+          <div class="logo-mark" id="header-logo-mark" title="Simple Chat">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
             </svg>
+            <span class="logo-status-dot online" id="connection-dot" title="Connected"></span>
           </div>
-          <div class="header-title-wrap">
-            <div class="header-title-row">
-              <h1 class="header-title"># Common Room</h1>
-              <span class="connection-pill" id="connection-pill" title="Simple Core connection status">
-                <span class="status-dot online" id="connection-dot"></span>
-                <span id="connection-text">Connected</span>
-              </span>
-            </div>
-            <p class="header-subtitle" id="header-subtitle">Simple Core</p>
-          </div>
+          <span class="connection-pill" id="connection-pill" title="Simple Core connection status">
+            <span id="connection-text">Connected</span>
+          </span>
         </div>
 
         <div class="header-actions">
@@ -325,7 +319,7 @@
             id="message-input"
             rows="1"
             maxlength="2000"
-            placeholder="Message # Common Room..."
+            placeholder="Message..."
             enterkeyhint="send"
           ></textarea>
 

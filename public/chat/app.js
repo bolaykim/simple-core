@@ -1215,13 +1215,19 @@
   // ==========================================================================
 
   function setConnectionStatus(state, label) {
-    if (!connectionDot || !connectionText) return;
-    connectionDot.className = `status-dot ${state}`;
-    connectionText.textContent = label;
+    if (connectionDot) {
+      connectionDot.className = `logo-status-dot ${state}`;
+      connectionDot.title = label;
+    }
+    if (connectionText) {
+      connectionText.textContent = label;
+    }
   }
 
   function updateHeaderMeta() {
-    headerSubtitle.textContent = `${config.serverName || 'Simple Core'} · ${messages.filter(m => m.kind !== 'system').length} messages`;
+    if (headerSubtitle) {
+      headerSubtitle.textContent = `${config.serverName || 'Simple Core'} · ${messages.filter(m => m.kind !== 'system').length} messages`;
+    }
     headerUserAvatar.textContent = getInitials(config.nickname);
     headerUserAvatar.style.backgroundColor = getNicknameColor(config.nickname);
     headerUserName.textContent = config.nickname;
