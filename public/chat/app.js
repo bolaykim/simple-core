@@ -34,7 +34,8 @@
     serverUrl: defaultOrigin,
     syncKey: 'simple-core-key',
     serverName: 'Simple Core',
-    nickname: ''
+    nickname: '',
+    autoJoin: true
   };
 
   let settings = {
@@ -184,6 +185,7 @@
   const newNicknameInput = document.getElementById('new-nickname-input');
   const settingsModal = document.getElementById('settings-modal');
   const settingsServerForm = document.getElementById('settings-server-form');
+  const settingsNickname = document.getElementById('settings-nickname');
   const settingsServerUrl = document.getElementById('settings-server-url');
   const settingsSyncKey = document.getElementById('settings-sync-key');
   const settingsThemeSelect = document.getElementById('settings-theme-select');
@@ -888,6 +890,8 @@
 
   function enterChatScreen() {
     inRoom = true;
+    config.autoJoin = true;
+    saveConfig();
     entryScreen.classList.remove('active');
     chatScreen.classList.add('active');
     updateHeaderMeta();
@@ -899,6 +903,8 @@
   function leaveChatRoom() {
     if (inCall) leaveCall();
     inRoom = false;
+    config.autoJoin = false;
+    saveConfig();
     stopPolling();
     closeModal('settings-modal');
     chatScreen.classList.remove('active');
@@ -2172,6 +2178,7 @@
     });
 
     btnOpenSettings.addEventListener('click', () => {
+      if (settingsNickname) settingsNickname.value = config.nickname || '';
       settingsServerUrl.value = config.serverUrl;
       settingsSyncKey.value = config.syncKey;
       settingsThemeSelect.value = settings.theme;
@@ -2236,19 +2243,35 @@
     // Settings actions
     settingsServerForm.addEventListener('submit', async (e) => {
       e.preventDefault();
+      const nextNick = settingsNickname ? settingsNickname.value.trim() : config.nickname;
       const nextUrl = normalizeServerUrl(settingsServerUrl.value);
       const nextKey = settingsSyncKey.value.trim();
+      if (!nextNick) {
+        showToast('Enter a nickname');
+        return;
+      }
       if (!nextUrl) {
         showToast('Enter a valid Server URL');
         return;
       }
+      const prevNick = config.nickname;
+      config.nickname = nextNick;
       config.serverUrl = nextUrl;
       config.syncKey = nextKey;
+      config.autoJoin = true;
       saveConfig();
+      updateHeaderMeta();
+
+      if (prevNick && nextNick !== prevNick) {
+        const renameMsg = createMessageObject(`${prevNick} changed nickname to ${nextNick}`, 'system');
+        messages.push(renameMsg);
+        pendingIds.add(renameMsg.id);
+        renderMessages({ forceScroll: true, newIncomingCount: 0 });
+      }
 
       try {
         await syncWithSimpleCore('manual');
-        showToast(`Connected to ${config.serverName || 'Simple Core'}`);
+        showToast(`Saved & connected to ${config.serverName || 'Simple Core'}`);
         closeModal('settings-modal');
       } catch (err) {
         showToast(`Connection failed: ${err.message}`);
@@ -2444,9 +2467,6 @@
     entrySyncKey.value = config.syncKey || 'simple-core-key';
     updateEntryAvatar();
     updateEntryServerSummary();
-    probeEntryServer();
-
-    setTimeout(() => nicknameInput.focus(), 60);
 
     // Handle Simple Core QR deep links on Android (simplechat://pair?url=...&key=...)
     window.onSimpleCoreDeepLink = function (dataStr) {
@@ -2492,6 +2512,15 @@
         const pending = nativeBridge.consumePendingDeepLink();
         if (pending) window.onSimpleCoreDeepLink(pending);
       } catch (e) {}
+    }
+
+    // Returning user with saved nickname & server: jump straight into # Common Room!
+    if (config.nickname && config.serverUrl && config.autoJoin !== false) {
+      enterChatScreen();
+      pollSimpleCore();
+    } else {
+      probeEntryServer();
+      setTimeout(() => nicknameInput.focus(), 60);
     }
   }
 
